@@ -1,0 +1,277 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { HlsWasmEngine } from './hlsWasm';
+import { parseHlsManifest, parseM3uPlaylist } from './m3uParser';
+import { getChannelNowNext, parseXmltv, parseXmltvTimestamp } from './epgParser';
+
+function buildTsPacket(pid: number, pusi: boolean, payload: Uint8Array, continuity = 0): Uint8Array {
+  const pkt = new Uint8Array(188);
+  pkt.fill(0xFF);
+  pkt[0] = 0x47;
+  pkt[1] = ((pusi ? 0x40 : 0x00) | ((pid >> 8) & 0x1F)) & 0xFF;
+  pkt[2] = pid & 0xFF;
+  pkt[3] = 0x10 | (continuity & 0x0F); // payload only
+  const copyLen = Math.min(payload.length, 184);
+  pkt.set(payload.subarray(0, copyLen), 4);
+  return pkt;
+}
+
+function buildSyntheticMpegTsSegment(): Uint8Array {
+  // 1. PAT: program 1 -> PMT PID 0x1000
+  const patPayload = new Uint8Array([
+    0x00, // pointer_field
+    0x00, // table_id PAT
+    0xB0, 0x0D, // section_length = 13
+    0x00, 0x01, // transport_stream_id
+    0xC1, 0x00, 0x00, // version, sec, last_sec
+    0x00, 0x01, // program_number = 1
+    0xF0, 0x00, // PMT PID = 0x1000
+    0x00, 0x00, 0x00, 0x00, // CRC placeholder
+  ]);
+  const patPkt = buildTsPacket(0x0000, true, patPayload, 0);
+
+  // 2. PMT: video H.264 (0x1B) on PID 0x0100, audio AAC (0x0F) on PID 0x0101
+  const pmtPayload = new Uint8Array([
+    0x00, // pointer_field
+    0x02, // table_id PMT
+    0xB0, 0x17, // section_length = 23
+    0x00, 0x01, // program_number = 1
+    0xC1, 0x00, 0x00,
+    0xE1, 0x00, // PCR PID
+    0xF0, 0x00, // program_info_length = 0
+    0x1B, 0xE1, 0x00, 0xF0, 0x00, // H.264 on PID 0x0100
+    0x0F, 0xE1, 0x01, 0xF0, 0x00, // AAC on PID 0x0101
+    0x00, 0x00, 0x00, 0x00, // CRC placeholder
+  ]);
+  const pmtPkt = buildTsPacket(0x1000, true, pmtPayload, 0);
+
+  // 3. Video PES: PTS = 90000 (1.0s) + SPS (640x360 Baseline) + PPS + IDR slice
+  // SPS RBSP for 640x360: profile=66 (0x42), compat=0xE0, level=30 (0x1E), 40x23 MBs => 640x368 cropped to 640x360
+  const sps = [0x67, 0x42, 0xE0, 0x1E, 0xDA, 0x02, 0x80, 0xBF, 0xE5, 0x84];
+  const pps = [0x68, 0xCE, 0x3C, 0x80];
+  const idr = [0x65, 0x88, 0x84, 0x21, 0xA0];
+  const annexB = [
+    0x00, 0x00, 0x00, 0x01, ...sps,
+    0x00, 0x00, 0x00, 0x01, ...pps,
+    0x00, 0x00, 0x00, 0x01, ...idr,
+  ];
+  const videoPes = new Uint8Array([
+    0x00, 0x00, 0x01, 0xE0, // stream_id video
+    0x00, 0x00, // length
+    0x80, 0x80, 0x05, // PTS flag
+    0x21, 0x00, 0x05, 0xBF, 0x21, // PTS = 90000 (0x00015F90 -> encoded)
+    ...annexB,
+  ]);
+  const videoPkt = buildTsPacket(0x0100, true, videoPes, 0);
+
+  // 4. Audio PES: AAC-LC 48kHz Stereo ADTS frame (profile=2, freqIdx=3, chan=2, frameLen=12)
+  const adtsFrame = [
+    0xFF, 0xF1, // sync + MPEG-4 + no CRC
+    0x4C, // profile-1 (1=AAC-LC -> bits 01) + freqIdx 3 (0011) + priv(0) + chan high(0)
+    0x80, // chan low (10 -> 2ch) + flags
+    0x01, // frameLen bits (total 12 = 0x00C -> (0<<11)|(0x01<<3)|0x4? wait: 12>>3=1, 12&7=4 -> 4<<5 = 0x80)
+    0x9F, 0xFC, // buffer fullness
+    0x21, 0x10, 0x04, 0x60, 0x8C, // 5 bytes raw AAC payload
+  ];
+  // Verify 13-bit frameLen in ADTS: ((b3 & 0x03) << 11) | (b4 << 3) | (b5 >> 5)
+  // b3=0x80 -> 0, b4=0x01 -> 8, b5=0x80 -> 4 => 8+4 = 12 bytes!
+  adtsFrame[5] = 0x80 | 0x1F;
+  const audioPes = new Uint8Array([
+    0x00, 0x00, 0x01, 0xC0,
+    0x00, 0x00,
+    0x80, 0x80, 0x05,
+    0x21, 0x00, 0x05, 0xBF, 0x21,
+    ...adtsFrame,
+  ]);
+  const audioPkt = buildTsPacket(0x0101, true, audioPes, 0);
+
+  const out = new Uint8Array(188 * 4);
+  out.set(patPkt, 0);
+  out.set(pmtPkt, 188);
+  out.set(videoPkt, 376);
+  out.set(audioPkt, 564);
+  return out;
+}
+
+function containsFourCC(bytes: Uint8Array, fourcc: string): boolean {
+  const target = Buffer.from(fourcc, 'ascii');
+  return Buffer.from(bytes).includes(target);
+}
+
+test('AssemblyScript WASM Engine computes standard IEEE CRC32', async () => {
+  const wasmPath = path.resolve(process.cwd(), 'public/wasm/hls-engine.wasm');
+  const wasmBytes = fs.readFileSync(wasmPath);
+  const engine = await HlsWasmEngine.create(wasmBytes);
+
+  const input = new TextEncoder().encode('123456789');
+  assert.equal(engine.crc32(input), 0xCBF43926);
+});
+
+test('AssemblyScript WASM Engine demuxes MPEG-TS and remuxes valid fMP4 init + media segments', async () => {
+  const wasmPath = path.resolve(process.cwd(), 'public/wasm/hls-engine.wasm');
+  const wasmBytes = fs.readFileSync(wasmPath);
+  const engine = await HlsWasmEngine.create(wasmBytes);
+
+  const tsSegment = buildSyntheticMpegTsSegment();
+  const result = engine.remuxTsSegment(tsSegment);
+
+  assert.equal(result.hasOutput, true);
+  assert.ok(result.initSegment && result.initSegment.byteLength > 40);
+  assert.ok(result.mediaSegment && result.mediaSegment.byteLength > 40);
+
+  assert.equal(result.stats.videoPid, 0x0100);
+  assert.equal(result.stats.audioPid, 0x0101);
+  assert.equal(result.stats.sampleRate, 48000);
+  assert.equal(result.stats.channels, 2);
+  assert.equal(result.stats.keyframeCount, 1);
+  assert.equal(result.stats.processedPackets, 4);
+
+  assert.equal(containsFourCC(result.initSegment!, 'ftyp'), true);
+  assert.equal(containsFourCC(result.initSegment!, 'moov'), true);
+  assert.equal(containsFourCC(result.initSegment!, 'avc1'), true);
+  assert.equal(containsFourCC(result.initSegment!, 'avcC'), true);
+  assert.equal(containsFourCC(result.initSegment!, 'mp4a'), true);
+  assert.equal(containsFourCC(result.initSegment!, 'esds'), true);
+
+  assert.equal(containsFourCC(result.mediaSegment!, 'moof'), true);
+  assert.equal(containsFourCC(result.mediaSegment!, 'tfdt'), true);
+  assert.equal(containsFourCC(result.mediaSegment!, 'trun'), true);
+  assert.equal(containsFourCC(result.mediaSegment!, 'mdat'), true);
+});
+
+test('AssemblyScript WASM Engine remuxes raw AAC ADTS HLS audio segments (Radio M3U)', async () => {
+  const wasmPath = path.resolve(process.cwd(), 'public/wasm/hls-engine.wasm');
+  const wasmBytes = fs.readFileSync(wasmPath);
+  const engine = await HlsWasmEngine.create(wasmBytes);
+
+  // ID3v2 header (10 bytes + 2 bytes body = 12 bytes total) followed by 1 ADTS AAC-LC 48kHz stereo frame
+  const adtsFrame = new Uint8Array([
+    0xFF, 0xF1,
+    0x4C,
+    0x80,
+    0x01,
+    0x9F, 0xFC,
+    0x21, 0x10, 0x04, 0x60, 0x8C,
+  ]);
+  const aacSegment = new Uint8Array(12 + adtsFrame.length);
+  aacSegment[0] = 0x49; // 'I'
+  aacSegment[1] = 0x44; // 'D'
+  aacSegment[2] = 0x33; // '3'
+  aacSegment[3] = 0x04;
+  aacSegment[9] = 0x02; // syncsafe length = 2 bytes
+  aacSegment.set(adtsFrame, 12);
+
+  const result = engine.remuxAacSegment(aacSegment);
+  assert.equal(result.hasOutput, true);
+  assert.equal(result.stats.videoPid, -1);
+  assert.ok(result.stats.audioPid >= 0);
+  assert.equal(result.stats.sampleRate, 48000);
+  assert.equal(result.stats.channels, 2);
+  assert.equal(containsFourCC(result.initSegment!, 'ftyp'), true);
+  assert.equal(containsFourCC(result.initSegment!, 'mp4a'), true);
+  assert.equal(containsFourCC(result.initSegment!, 'esds'), true);
+  assert.equal(containsFourCC(result.initSegment!, 'avc1'), false);
+  assert.equal(containsFourCC(result.mediaSegment!, 'moof'), true);
+  assert.equal(containsFourCC(result.mediaSegment!, 'mdat'), true);
+
+  const bins = new Uint8Array(64).fill(180);
+  const bars = engine.computeSpectrumBars(bins, 16);
+  assert.equal(bars.length, 16);
+  assert.ok(bars[0] > 0.35 && bars[0] <= 1.0);
+  const bars2 = engine.computeSpectrumBars(bins, 16);
+  assert.ok(bars2[0] > bars[0] && bars2[0] <= 1.0);
+
+  engine.secureWipe();
+  assert.equal(engine.crc32(new TextEncoder().encode('123456789')), 0xCBF43926);
+});
+
+test('M3U parser extracts channels, iptv-org metadata, and Radio audio-only entries', () => {
+  const raw = `#EXTM3U url-tvg="https://epg.example.com/guide.xml"
+#EXTINF:-1 tvg-id="cine.1" tvg-chno="12" tvg-logo="https://img.example.com/1.png" group-title="Cine;Estrenos",Canal Cine Uno (1080p)
+#EXTVLCOPT:http-user-agent=Canalux/1.0
+https://stream.example.com/cine1/playlist.m3u8
+#EXTGRP:Noticias
+#EXTINF:-1 tvg-id="news.24",Noticias 24H [Geo-blocked]
+https://stream.example.com/news/master.m3u8
+#EXTINF:-1 tvg-id="radio.1" radio="true" group-title="Radio;Ambient",Groove Salad FM
+https://ice1.somafm.com/groovesalad-128-mp3
+#EXTINF:-1 group-title="Música",Emisora Directa AAC
+https://radio.example.com/live/stream.aac`;
+
+  const parsed = parseM3uPlaylist(raw);
+  assert.equal(parsed.epgUrl, 'https://epg.example.com/guide.xml');
+  assert.equal(parsed.channels.length, 4);
+
+  assert.equal(parsed.channels[0].number, '12');
+  assert.equal(parsed.channels[0].group, 'Cine');
+  assert.equal(parsed.channels[0].name, 'Canal Cine Uno (1080p)');
+  assert.equal(parsed.channels[0].mediaType, 'tv');
+
+  assert.equal(parsed.channels[1].group, 'Noticias');
+  assert.equal(parsed.channels[1].mediaType, 'tv');
+
+  assert.equal(parsed.channels[2].group, 'Radio');
+  assert.equal(parsed.channels[2].mediaType, 'radio');
+
+  assert.equal(parsed.channels[3].mediaType, 'radio');
+});
+
+test('HLS manifest parser handles master variants and media segments with relative URLs', () => {
+  const master = `#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=1280x720,CODECS="avc1.4d401f,mp4a.40.2"
+720p/index.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=4500000,RESOLUTION=1920x1080
+1080p/index.m3u8`;
+
+  const parsedMaster = parseHlsManifest(master, 'https://cdn.example.com/live/master.m3u8');
+  assert.equal(parsedMaster.isMaster, true);
+  assert.equal(parsedMaster.levels.length, 2);
+  assert.equal(parsedMaster.levels[0].height, 1080);
+  assert.equal(parsedMaster.levels[0].url, 'https://cdn.example.com/live/1080p/index.m3u8');
+
+  const media = `#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-MEDIA-SEQUENCE:40
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:4.0,
+seg40.m4s
+#EXTINF:4.0,
+seg41.m4s`;
+
+  const parsedMedia = parseHlsManifest(media, 'https://cdn.example.com/live/1080p/index.m3u8');
+  assert.equal(parsedMedia.isMaster, false);
+  assert.equal(parsedMedia.isEndList, false);
+  assert.equal(parsedMedia.segments.length, 2);
+  assert.equal(parsedMedia.segments[0].sequence, 40);
+  assert.equal(parsedMedia.segments[0].mapUri, 'https://cdn.example.com/live/1080p/init.mp4');
+  assert.equal(parsedMedia.segments[1].uri, 'https://cdn.example.com/live/1080p/seg41.m4s');
+});
+
+test('XMLTV parser and live EPG lookup compute current, next, and progress percentage', () => {
+  const xml = `<tv>
+    <programme start="20261126140000 +0000" stop="20261126150000 +0000" channel="cine.1">
+      <title>Película de Tarde</title>
+      <desc>Drama clásico en alta definición.</desc>
+    </programme>
+    <programme start="20261126150000 +0000" stop="20261126160000 +0000" channel="cine.1">
+      <title>Noticiario Cultural</title>
+    </programme>
+  </tv>`;
+
+  const programmes = parseXmltv(xml);
+  assert.equal(programmes.length, 2);
+
+  const nowMs = parseXmltvTimestamp('20261126143000 +0000');
+  const nowNext = getChannelNowNext(
+    programmes,
+    { id: 'c1', number: '001', name: 'Cine 1', url: 'https://x.m3u8', group: 'Cine', tvgId: 'cine.1', mediaType: 'tv' },
+    nowMs,
+  );
+
+  assert.equal(nowNext.current?.title, 'Película de Tarde');
+  assert.equal(nowNext.next?.title, 'Noticiario Cultural');
+  assert.equal(Math.round(nowNext.progressPercent), 50);
+  assert.equal(nowNext.remainingMinutes, 30);
+});

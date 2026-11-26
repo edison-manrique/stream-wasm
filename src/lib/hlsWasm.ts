@@ -1,0 +1,235 @@
+// TypeScript wrapper para el Arena zero-alloc de AssemblyScript (public/wasm/hls-engine.wasm)
+
+const IN_BYTE_LENGTH = 0;
+const IN_MODE_FLAGS = 4;
+
+const OUT_HAS_OUTPUT = 0;
+const OUT_INIT_LEN = 4;
+const OUT_MEDIA_LEN = 8;
+const OUT_VIDEO_PID = 12;
+const OUT_AUDIO_PID = 16;
+const OUT_WIDTH = 20;
+const OUT_HEIGHT = 24;
+const OUT_SAMPLE_RATE = 28;
+const OUT_CHANNELS = 32;
+const OUT_PACKETS = 36;
+const OUT_KEYFRAMES = 40;
+const OUT_AVC_CODEC = 44;
+const OUT_AUDIO_PROFILE = 48;
+const OUT_LAST_PTS_MS = 56;
+
+export interface WasmRemuxStats {
+  videoPid: number;
+  audioPid: number;
+  width: number;
+  height: number;
+  sampleRate: number;
+  channels: number;
+  processedPackets: number;
+  keyframeCount: number;
+  lastPtsMs: number;
+  avcCodecHex: string;
+  audioProfile: number;
+  throughputKbps: number;
+}
+
+export interface WasmRemuxResult {
+  hasOutput: boolean;
+  initSegment: Uint8Array | null;
+  mediaSegment: Uint8Array | null;
+  codecString: string;
+  stats: WasmRemuxStats;
+}
+
+interface HlsWasmExports extends WebAssembly.Exports {
+  memory: WebAssembly.Memory;
+  getParamInPtr(): number;
+  getParamOutPtr(): number;
+  getInputPtr(): number;
+  getMaxInputSize(): number;
+  getSpectrumOutPtr(): number;
+  getInitSegmentPtr(): number;
+  getInitSegmentLen(): number;
+  getMediaSegmentPtr(): number;
+  getMediaSegmentLen(): number;
+  resetState(): void;
+  secure_wipe(): void;
+  crc32(ptr: number, len: number): number;
+  computeThroughputKbps(bytes: number, durationMs: number): number;
+  runRemuxFromParams(): number;
+  remuxTsSegment(byteLength: number): number;
+  remuxAacSegment(byteLength: number): number;
+  computeSpectrumBars(fftBinCount: number, outBarCount: number): void;
+}
+
+function getDefaultWasmUrl(): string {
+  const base =
+    (typeof import.meta !== 'undefined' &&
+      (import.meta as { env?: { BASE_URL?: string } }).env?.BASE_URL) ||
+    '/';
+  return `${base.endsWith('/') ? base : `${base}/`}wasm/hls-engine.wasm`;
+}
+
+export class HlsWasmEngine {
+  private exports: HlsWasmExports;
+  private paramInPtr: number;
+  private paramOutPtr: number;
+  private inputPtr: number;
+  private maxInputSize: number;
+  private spectrumOutPtr: number;
+
+  private constructor(instance: WebAssembly.Instance) {
+    this.exports = instance.exports as HlsWasmExports;
+    this.paramInPtr = this.exports.getParamInPtr();
+    this.paramOutPtr = this.exports.getParamOutPtr();
+    this.inputPtr = this.exports.getInputPtr();
+    this.maxInputSize = this.exports.getMaxInputSize();
+    this.spectrumOutPtr = this.exports.getSpectrumOutPtr();
+  }
+
+  static async create(
+    wasmUrlOrBytes: string | ArrayBuffer | Uint8Array = getDefaultWasmUrl(),
+  ): Promise<HlsWasmEngine> {
+    const imports: WebAssembly.Imports = {
+      env: {
+        abort(_msg: number, _file: number, line: number, col: number) {
+          throw new Error(`WASM abort at ${line}:${col}`);
+        },
+      },
+    };
+
+    let result: WebAssembly.WebAssemblyInstantiatedSource;
+
+    if (typeof wasmUrlOrBytes === 'string') {
+      const response = await fetch(wasmUrlOrBytes);
+      if (!response.ok) {
+        throw new Error(`No se pudo cargar el módulo WebAssembly (${response.status})`);
+      }
+      const bytes = await response.arrayBuffer();
+      result = await WebAssembly.instantiate(bytes, imports);
+    } else if (wasmUrlOrBytes instanceof Uint8Array) {
+      const copy = new Uint8Array(wasmUrlOrBytes.byteLength);
+      copy.set(wasmUrlOrBytes);
+      result = await WebAssembly.instantiate(copy.buffer, imports);
+    } else {
+      result = await WebAssembly.instantiate(wasmUrlOrBytes, imports);
+    }
+
+    return new HlsWasmEngine(result.instance);
+  }
+
+  reset(): void {
+    this.exports.resetState();
+  }
+
+  secureWipe(): void {
+    this.exports.secure_wipe();
+  }
+
+  crc32(data: Uint8Array): number {
+    if (data.byteLength > this.maxInputSize) {
+      throw new Error(`Buffer excede capacidad estática del Arena (${this.maxInputSize} B)`);
+    }
+    const mem = new Uint8Array(this.exports.memory.buffer);
+    mem.set(data, this.inputPtr);
+    return this.exports.crc32(this.inputPtr, data.byteLength) >>> 0;
+  }
+
+  computeThroughputKbps(bytes: number, durationMs: number): number {
+    return this.exports.computeThroughputKbps(bytes, durationMs);
+  }
+
+  computeSpectrumBars(fftBins: Uint8Array, barCount = 32): Float32Array {
+    const count = Math.min(fftBins.byteLength, this.maxInputSize);
+    const mem = new Uint8Array(this.exports.memory.buffer);
+    mem.set(fftBins.subarray(0, count), this.inputPtr);
+    this.exports.computeSpectrumBars(count, barCount);
+    return new Float32Array(this.exports.memory.buffer, this.spectrumOutPtr, barCount).slice();
+  }
+
+  remuxTsSegment(tsBytes: Uint8Array): WasmRemuxResult {
+    return this.remuxWithMode(tsBytes, 0);
+  }
+
+  remuxAacSegment(aacBytes: Uint8Array): WasmRemuxResult {
+    return this.remuxWithMode(aacBytes, 1);
+  }
+
+  private remuxWithMode(bytes: Uint8Array, mode: 0 | 1): WasmRemuxResult {
+    if (bytes.byteLength > this.maxInputSize) {
+      throw new Error(`Segmento excede capacidad del Arena WASM (${this.maxInputSize} B)`);
+    }
+
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const mem = new Uint8Array(this.exports.memory.buffer);
+    mem.set(bytes, this.inputPtr);
+
+    const view = new DataView(this.exports.memory.buffer);
+    view.setInt32(this.paramInPtr + IN_BYTE_LENGTH, bytes.byteLength, true);
+    view.setInt32(this.paramInPtr + IN_MODE_FLAGS, mode, true);
+
+    const produced = this.exports.runRemuxFromParams();
+    const elapsedMs = Math.max(
+      0.1,
+      (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0,
+    );
+
+    const hasOutput = view.getInt32(this.paramOutPtr + OUT_HAS_OUTPUT, true) === 1 && produced === 1;
+    const initLen = view.getInt32(this.paramOutPtr + OUT_INIT_LEN, true);
+    const mediaLen = view.getInt32(this.paramOutPtr + OUT_MEDIA_LEN, true);
+
+    const initPtr = this.exports.getInitSegmentPtr();
+    const mediaPtr = this.exports.getMediaSegmentPtr();
+
+    const initSegment = initLen > 0 ? mem.slice(initPtr, initPtr + initLen) : null;
+    const mediaSegment = hasOutput && mediaLen > 0 ? mem.slice(mediaPtr, mediaPtr + mediaLen) : null;
+
+    const videoPid = view.getInt32(this.paramOutPtr + OUT_VIDEO_PID, true);
+    const audioPid = view.getInt32(this.paramOutPtr + OUT_AUDIO_PID, true);
+    const width = view.getInt32(this.paramOutPtr + OUT_WIDTH, true);
+    const height = view.getInt32(this.paramOutPtr + OUT_HEIGHT, true);
+    const sampleRate = view.getInt32(this.paramOutPtr + OUT_SAMPLE_RATE, true);
+    const channels = view.getInt32(this.paramOutPtr + OUT_CHANNELS, true);
+    const processedPackets = view.getInt32(this.paramOutPtr + OUT_PACKETS, true);
+    const keyframeCount = view.getInt32(this.paramOutPtr + OUT_KEYFRAMES, true);
+    const avcCode = view.getInt32(this.paramOutPtr + OUT_AVC_CODEC, true) >>> 0;
+    const audioProfile = view.getInt32(this.paramOutPtr + OUT_AUDIO_PROFILE, true);
+    const lastPtsMs = view.getFloat64(this.paramOutPtr + OUT_LAST_PTS_MS, true);
+
+    const avcHex = avcCode.toString(16).padStart(6, '0').toUpperCase();
+    const codecs: string[] = [];
+    if (videoPid >= 0 && width > 0) {
+      codecs.push(`avc1.${avcHex}`);
+    }
+    if (audioPid >= 0) {
+      codecs.push(`mp4a.40.${audioProfile}`);
+    }
+    const codecString =
+      codecs.length > 0
+        ? `video/mp4; codecs="${codecs.join(',')}"`
+        : 'video/mp4; codecs="avc1.42E01E,mp4a.40.2"';
+
+    const stats: WasmRemuxStats = {
+      videoPid,
+      audioPid,
+      width,
+      height,
+      sampleRate,
+      channels,
+      processedPackets,
+      keyframeCount,
+      lastPtsMs,
+      avcCodecHex: avcHex,
+      audioProfile,
+      throughputKbps: this.computeThroughputKbps(bytes.byteLength, elapsedMs),
+    };
+
+    return {
+      hasOutput: hasOutput && mediaSegment !== null,
+      initSegment,
+      mediaSegment,
+      codecString,
+      stats,
+    };
+  }
+}

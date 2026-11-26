@@ -1,0 +1,514 @@
+import {
+  AUDIO_MDAT_CAP,
+  AUDIO_MDAT_PTR,
+  AUDIO_PES_PTR,
+  AUDIO_PES_SIZE,
+  A_DUR_PTR,
+  A_OFF_PTR,
+  A_PTS_PTR,
+  A_SIZE_PTR,
+  MAX_AUDIO_SAMPLES,
+  MAX_SPS_PPS_BYTES,
+  MAX_VIDEO_SAMPLES,
+  PPS_BUF_PTR,
+  SPS_BUF_PTR,
+  TS_INPUT_PTR,
+  VIDEO_MDAT_CAP,
+  VIDEO_MDAT_PTR,
+  VIDEO_PES_PTR,
+  VIDEO_PES_SIZE,
+  V_DTS_PTR,
+  V_KEY_PTR,
+  V_OFF_PTR,
+  V_PTS_PTR,
+  V_SIZE_PTR,
+  wU32,
+} from './arena';
+import { SpsMetadata, parseSpsZeroAlloc } from './bitstream';
+
+const TS_PACKET_SIZE: i32 = 188;
+const TS_SYNC_BYTE: u8 = 0x47;
+const STREAM_TYPE_H264: u8 = 0x1B;
+const STREAM_TYPE_AAC: u8 = 0x0F;
+
+@inline
+function getSampleRateByIdx(idx: i32): i32 {
+  if (idx == 0) return 96000;
+  if (idx == 1) return 88200;
+  if (idx == 2) return 64000;
+  if (idx == 3) return 48000;
+  if (idx == 4) return 44100;
+  if (idx == 5) return 32000;
+  if (idx == 6) return 24000;
+  if (idx == 7) return 22050;
+  if (idx == 8) return 16000;
+  if (idx == 9) return 12000;
+  if (idx == 10) return 11025;
+  if (idx == 11) return 8000;
+  if (idx == 12) return 7350;
+  return 48000;
+}
+
+export class DemuxState {
+  static pmtPid: i32 = -1;
+  static videoPid: i32 = -1;
+  static audioPid: i32 = -1;
+
+  static videoPesLen: i32 = 0;
+  static audioPesLen: i32 = 0;
+
+  static spsLen: i32 = 0;
+  static ppsLen: i32 = 0;
+
+  static audioProfile: i32 = 2;
+  static audioFreqIdx: i32 = 3;
+  static audioChannels: i32 = 2;
+  static audioSampleRate: i32 = 48000;
+  static hasAudioConfig: bool = false;
+  static initDirty: bool = true;
+
+  static processedPackets: i32 = 0;
+  static keyframeCount: i32 = 0;
+  static lastPts90k: u64 = 0;
+  static expectedAudioPts90k: u64 = 0;
+
+  static videoSampleCount: i32 = 0;
+  static audioSampleCount: i32 = 0;
+  static videoMdatLen: i32 = 0;
+  static audioMdatLen: i32 = 0;
+
+  static reset(): void {
+    DemuxState.pmtPid = -1;
+    DemuxState.videoPid = -1;
+    DemuxState.audioPid = -1;
+    DemuxState.videoPesLen = 0;
+    DemuxState.audioPesLen = 0;
+    DemuxState.spsLen = 0;
+    DemuxState.ppsLen = 0;
+    DemuxState.audioProfile = 2;
+    DemuxState.audioFreqIdx = 3;
+    DemuxState.audioChannels = 2;
+    DemuxState.audioSampleRate = 48000;
+    DemuxState.hasAudioConfig = false;
+    DemuxState.initDirty = true;
+    DemuxState.processedPackets = 0;
+    DemuxState.keyframeCount = 0;
+    DemuxState.lastPts90k = 0;
+    DemuxState.expectedAudioPts90k = 0;
+    DemuxState.videoSampleCount = 0;
+    DemuxState.audioSampleCount = 0;
+    DemuxState.videoMdatLen = 0;
+    DemuxState.audioMdatLen = 0;
+    SpsMetadata.reset();
+  }
+
+  static beginSegment(): void {
+    DemuxState.videoSampleCount = 0;
+    DemuxState.audioSampleCount = 0;
+    DemuxState.videoMdatLen = 0;
+    DemuxState.audioMdatLen = 0;
+  }
+}
+
+@inline
+function parseTimestamp90k(base: usize, off: i32): u64 {
+  const b0 = <u64>(load<u8>(base + <usize>off) & 0x0E);
+  const b1 = <u64>load<u8>(base + <usize>(off + 1));
+  const b2 = <u64>(load<u8>(base + <usize>(off + 2)) & 0xFE);
+  const b3 = <u64>load<u8>(base + <usize>(off + 3));
+  const b4 = <u64>(load<u8>(base + <usize>(off + 4)) & 0xFE);
+  return (b0 << 29) | (b1 << 22) | (b2 << 14) | (b3 << 7) | (b4 >> 1);
+}
+
+function memBytesEqual(ptrA: usize, lenA: i32, ptrB: usize, lenB: i32): bool {
+  if (lenA != lenB) return false;
+  for (let i = 0; i < lenA; i++) {
+    if (load<u8>(ptrA + <usize>i) != load<u8>(ptrB + <usize>i)) return false;
+  }
+  return true;
+}
+
+function handleNalUnit(nalPtr: usize, naluLen: i32, sampleState: i32): i32 {
+  if (naluLen <= 0) return sampleState;
+  const nalType = load<u8>(nalPtr) & 0x1F;
+  if (nalType == 7) {
+    const copyLen = min(naluLen, <i32>MAX_SPS_PPS_BYTES);
+    if (!memBytesEqual(SPS_BUF_PTR, DemuxState.spsLen, nalPtr, copyLen)) {
+      memory.copy(SPS_BUF_PTR, nalPtr, <usize>copyLen);
+      DemuxState.spsLen = copyLen;
+      parseSpsZeroAlloc(SPS_BUF_PTR, copyLen);
+      DemuxState.initDirty = true;
+    }
+    return sampleState;
+  }
+  if (nalType == 8) {
+    const copyLen = min(naluLen, <i32>MAX_SPS_PPS_BYTES);
+    if (!memBytesEqual(PPS_BUF_PTR, DemuxState.ppsLen, nalPtr, copyLen)) {
+      memory.copy(PPS_BUF_PTR, nalPtr, <usize>copyLen);
+      DemuxState.ppsLen = copyLen;
+      DemuxState.initDirty = true;
+    }
+    return sampleState;
+  }
+  if (nalType == 9) return sampleState; // skip AUD
+
+  if (DemuxState.videoMdatLen + 4 + naluLen > <i32>VIDEO_MDAT_CAP) {
+    return sampleState;
+  }
+
+  let nextState = sampleState;
+  if (nalType == 5) {
+    nextState |= 1; // isKeyframe bit
+  }
+
+  DemuxState.videoMdatLen = wU32(VIDEO_MDAT_PTR, DemuxState.videoMdatLen, <u32>naluLen);
+  memory.copy(VIDEO_MDAT_PTR + <usize>DemuxState.videoMdatLen, nalPtr, <usize>naluLen);
+  DemuxState.videoMdatLen += naluLen;
+  return nextState;
+}
+
+function flushVideoPes(): void {
+  const len = DemuxState.videoPesLen;
+  if (len < 9) {
+    DemuxState.videoPesLen = 0;
+    return;
+  }
+
+  if (
+    load<u8>(VIDEO_PES_PTR) != 0 ||
+    load<u8>(VIDEO_PES_PTR + 1) != 0 ||
+    load<u8>(VIDEO_PES_PTR + 2) != 1
+  ) {
+    DemuxState.videoPesLen = 0;
+    return;
+  }
+
+  const flags2 = load<u8>(VIDEO_PES_PTR + 7);
+  const hdrDataLen = <i32>load<u8>(VIDEO_PES_PTR + 8);
+  const payloadStart = 9 + hdrDataLen;
+  if (payloadStart >= len || DemuxState.videoSampleCount >= MAX_VIDEO_SAMPLES) {
+    DemuxState.videoPesLen = 0;
+    return;
+  }
+
+  let pts: u64 = DemuxState.lastPts90k;
+  let dts: u64 = pts;
+  if ((flags2 & 0x80) != 0 && len >= 14) {
+    pts = parseTimestamp90k(VIDEO_PES_PTR, 9);
+    dts = pts;
+    if ((flags2 & 0x40) != 0 && len >= 19) {
+      dts = parseTimestamp90k(VIDEO_PES_PTR, 14);
+    }
+    DemuxState.lastPts90k = pts;
+  }
+
+  const sampleStartOffset = DemuxState.videoMdatLen;
+  let sampleState = 0;
+  let i = payloadStart;
+  let nalStart = -1;
+
+  while (i < len) {
+    let scLen = 0;
+    if (
+      i + 3 < len &&
+      load<u8>(VIDEO_PES_PTR + <usize>i) == 0 &&
+      load<u8>(VIDEO_PES_PTR + <usize>(i + 1)) == 0 &&
+      load<u8>(VIDEO_PES_PTR + <usize>(i + 2)) == 0 &&
+      load<u8>(VIDEO_PES_PTR + <usize>(i + 3)) == 1
+    ) {
+      scLen = 4;
+    } else if (
+      i + 2 < len &&
+      load<u8>(VIDEO_PES_PTR + <usize>i) == 0 &&
+      load<u8>(VIDEO_PES_PTR + <usize>(i + 1)) == 0 &&
+      load<u8>(VIDEO_PES_PTR + <usize>(i + 2)) == 1
+    ) {
+      scLen = 3;
+    }
+
+    if (scLen > 0) {
+      if (nalStart >= 0 && i > nalStart) {
+        sampleState = handleNalUnit(VIDEO_PES_PTR + <usize>nalStart, i - nalStart, sampleState);
+      }
+      i += scLen;
+      nalStart = i;
+    } else {
+      i++;
+    }
+  }
+
+  if (nalStart >= 0 && len > nalStart) {
+    sampleState = handleNalUnit(VIDEO_PES_PTR + <usize>nalStart, len - nalStart, sampleState);
+  }
+
+  const sampleSize = DemuxState.videoMdatLen - sampleStartOffset;
+  if (sampleSize > 0) {
+    const idx = DemuxState.videoSampleCount;
+    const isKey: u8 = (sampleState & 1) != 0 ? 1 : 0;
+    store<u64>(V_PTS_PTR + (<usize>idx << 3), pts);
+    store<u64>(V_DTS_PTR + (<usize>idx << 3), dts);
+    store<i32>(V_OFF_PTR + (<usize>idx << 2), sampleStartOffset);
+    store<i32>(V_SIZE_PTR + (<usize>idx << 2), sampleSize);
+    store<u8>(V_KEY_PTR + <usize>idx, isKey);
+    if (isKey != 0) DemuxState.keyframeCount++;
+    DemuxState.videoSampleCount = idx + 1;
+  }
+
+  DemuxState.videoPesLen = 0;
+}
+
+export function scanAdtsFrames(basePtr: usize, startPos: i32, endPos: i32, initialPts90k: u64): void {
+  let pos = startPos;
+  let pts = initialPts90k;
+
+  while (pos + 7 <= endPos && DemuxState.audioSampleCount < MAX_AUDIO_SAMPLES) {
+    if (load<u8>(basePtr + <usize>pos) == 0xFF && (load<u8>(basePtr + <usize>(pos + 1)) & 0xF0) == 0xF0) {
+      const protectionAbsent = load<u8>(basePtr + <usize>(pos + 1)) & 0x01;
+      const b2 = load<u8>(basePtr + <usize>(pos + 2));
+      const b3 = load<u8>(basePtr + <usize>(pos + 3));
+      const b4 = load<u8>(basePtr + <usize>(pos + 4));
+      const b5 = load<u8>(basePtr + <usize>(pos + 5));
+
+      const profile = <i32>((b2 >> 6) & 0x03) + 1;
+      const freqIdx = <i32>((b2 >> 2) & 0x0F);
+      const chanCfg = <i32>(((b2 & 0x01) << 2) | ((b3 >> 6) & 0x03));
+      const frameLen = <i32>(
+        ((<u32>(b3 & 0x03)) << 11) |
+        ((<u32>b4) << 3) |
+        ((<u32>(b5 >> 5)) & 0x07)
+      );
+      const adtsHdrLen = protectionAbsent == 1 ? 7 : 9;
+
+      if (frameLen <= adtsHdrLen || pos + frameLen > endPos) break;
+
+      if (freqIdx <= 12) {
+        const sr = getSampleRateByIdx(freqIdx);
+        if (
+          !DemuxState.hasAudioConfig ||
+          DemuxState.audioFreqIdx != freqIdx ||
+          DemuxState.audioChannels != chanCfg ||
+          DemuxState.audioProfile != profile
+        ) {
+          DemuxState.audioProfile = profile;
+          DemuxState.audioFreqIdx = freqIdx;
+          DemuxState.audioChannels = chanCfg > 0 ? chanCfg : 2;
+          DemuxState.audioSampleRate = sr;
+          DemuxState.hasAudioConfig = true;
+          DemuxState.initDirty = true;
+        }
+      }
+
+      const rawLen = frameLen - adtsHdrLen;
+      if (DemuxState.audioMdatLen + rawLen > <i32>AUDIO_MDAT_CAP) break;
+
+      const sampleOff = DemuxState.audioMdatLen;
+      memory.copy(AUDIO_MDAT_PTR + <usize>sampleOff, basePtr + <usize>(pos + adtsHdrLen), <usize>rawLen);
+      DemuxState.audioMdatLen += rawLen;
+
+      const idx = DemuxState.audioSampleCount;
+      store<u64>(A_PTS_PTR + (<usize>idx << 3), pts);
+      store<i32>(A_OFF_PTR + (<usize>idx << 2), sampleOff);
+      store<i32>(A_SIZE_PTR + (<usize>idx << 2), rawLen);
+      store<u32>(A_DUR_PTR + (<usize>idx << 2), 1024);
+      DemuxState.audioSampleCount = idx + 1;
+
+      const frameTicks90k = (<u64>1024 * 90000) / <u64>DemuxState.audioSampleRate;
+      pts += frameTicks90k;
+      DemuxState.expectedAudioPts90k = pts;
+      DemuxState.lastPts90k = pts;
+      pos += frameLen;
+    } else {
+      pos++;
+    }
+  }
+}
+
+function flushAudioPes(): void {
+  const len = DemuxState.audioPesLen;
+  if (len < 9) {
+    DemuxState.audioPesLen = 0;
+    return;
+  }
+
+  if (
+    load<u8>(AUDIO_PES_PTR) != 0 ||
+    load<u8>(AUDIO_PES_PTR + 1) != 0 ||
+    load<u8>(AUDIO_PES_PTR + 2) != 1
+  ) {
+    DemuxState.audioPesLen = 0;
+    return;
+  }
+
+  const flags2 = load<u8>(AUDIO_PES_PTR + 7);
+  const hdrDataLen = <i32>load<u8>(AUDIO_PES_PTR + 8);
+  const pos = 9 + hdrDataLen;
+  if (pos >= len) {
+    DemuxState.audioPesLen = 0;
+    return;
+  }
+
+  let pts: u64 = DemuxState.expectedAudioPts90k;
+  if ((flags2 & 0x80) != 0 && len >= 14) {
+    pts = parseTimestamp90k(AUDIO_PES_PTR, 9);
+  }
+
+  scanAdtsFrames(AUDIO_PES_PTR, pos, len, pts);
+  DemuxState.audioPesLen = 0;
+}
+
+function parsePat(offset: i32, end: i32, pusi: bool): void {
+  let pos = offset;
+  if (pusi) {
+    if (pos >= end) return;
+    pos += 1 + <i32>load<u8>(TS_INPUT_PTR + <usize>pos);
+  }
+  if (pos + 8 > end) return;
+  if (load<u8>(TS_INPUT_PTR + <usize>pos) != 0x00) return;
+  const sectionLen =
+    ((<i32>(load<u8>(TS_INPUT_PTR + <usize>(pos + 1)) & 0x0F)) << 8) |
+    <i32>load<u8>(TS_INPUT_PTR + <usize>(pos + 2));
+  const secEnd = min(end, pos + 3 + sectionLen - 4);
+  let p = pos + 8;
+  while (p + 4 <= secEnd) {
+    const progNum =
+      ((<i32>load<u8>(TS_INPUT_PTR + <usize>p)) << 8) |
+      <i32>load<u8>(TS_INPUT_PTR + <usize>(p + 1));
+    const pid =
+      ((<i32>(load<u8>(TS_INPUT_PTR + <usize>(p + 2)) & 0x1F)) << 8) |
+      <i32>load<u8>(TS_INPUT_PTR + <usize>(p + 3));
+    if (progNum != 0) {
+      DemuxState.pmtPid = pid;
+      return;
+    }
+    p += 4;
+  }
+}
+
+function parsePmt(offset: i32, end: i32, pusi: bool): void {
+  let pos = offset;
+  if (pusi) {
+    if (pos >= end) return;
+    pos += 1 + <i32>load<u8>(TS_INPUT_PTR + <usize>pos);
+  }
+  if (pos + 12 > end) return;
+  if (load<u8>(TS_INPUT_PTR + <usize>pos) != 0x02) return;
+  const sectionLen =
+    ((<i32>(load<u8>(TS_INPUT_PTR + <usize>(pos + 1)) & 0x0F)) << 8) |
+    <i32>load<u8>(TS_INPUT_PTR + <usize>(pos + 2));
+  const progInfoLen =
+    ((<i32>(load<u8>(TS_INPUT_PTR + <usize>(pos + 10)) & 0x0F)) << 8) |
+    <i32>load<u8>(TS_INPUT_PTR + <usize>(pos + 11));
+  const secEnd = min(end, pos + 3 + sectionLen - 4);
+  let p = pos + 12 + progInfoLen;
+  while (p + 5 <= secEnd) {
+    const streamType = load<u8>(TS_INPUT_PTR + <usize>p);
+    const elemPid =
+      ((<i32>(load<u8>(TS_INPUT_PTR + <usize>(p + 1)) & 0x1F)) << 8) |
+      <i32>load<u8>(TS_INPUT_PTR + <usize>(p + 2));
+    const esInfoLen =
+      ((<i32>(load<u8>(TS_INPUT_PTR + <usize>(p + 3)) & 0x0F)) << 8) |
+      <i32>load<u8>(TS_INPUT_PTR + <usize>(p + 4));
+    if (streamType == STREAM_TYPE_H264) {
+      DemuxState.videoPid = elemPid;
+    } else if (streamType == STREAM_TYPE_AAC) {
+      DemuxState.audioPid = elemPid;
+    }
+    p += 5 + esInfoLen;
+  }
+}
+
+export function demuxTsBuffer(byteLength: i32): void {
+  DemuxState.beginSegment();
+
+  let i = 0;
+  while (i + TS_PACKET_SIZE <= byteLength) {
+    if (load<u8>(TS_INPUT_PTR + <usize>i) != TS_SYNC_BYTE) {
+      i++;
+      continue;
+    }
+    if (
+      i + TS_PACKET_SIZE < byteLength &&
+      load<u8>(TS_INPUT_PTR + <usize>(i + TS_PACKET_SIZE)) != TS_SYNC_BYTE
+    ) {
+      i++;
+      continue;
+    }
+
+    DemuxState.processedPackets++;
+    const b1 = load<u8>(TS_INPUT_PTR + <usize>(i + 1));
+    const b2 = load<u8>(TS_INPUT_PTR + <usize>(i + 2));
+    const b3 = load<u8>(TS_INPUT_PTR + <usize>(i + 3));
+
+    const pusi = (b1 & 0x40) != 0;
+    const pid = ((<i32>(b1 & 0x1F)) << 8) | <i32>b2;
+    const afc = (b3 >> 4) & 0x03;
+
+    let payloadOffset = i + 4;
+    const packetEnd = i + TS_PACKET_SIZE;
+    if ((afc & 0x02) != 0) {
+      if (payloadOffset >= packetEnd) {
+        i += TS_PACKET_SIZE;
+        continue;
+      }
+      const adaptLen = <i32>load<u8>(TS_INPUT_PTR + <usize>payloadOffset);
+      payloadOffset += 1 + adaptLen;
+    }
+
+    if ((afc & 0x01) != 0 && payloadOffset < packetEnd) {
+      const payloadLen = packetEnd - payloadOffset;
+      if (pid == 0) {
+        parsePat(payloadOffset, packetEnd, pusi);
+      } else if (DemuxState.pmtPid >= 0 && pid == DemuxState.pmtPid) {
+        parsePmt(payloadOffset, packetEnd, pusi);
+      } else if (DemuxState.videoPid >= 0 && pid == DemuxState.videoPid) {
+        if (pusi && DemuxState.videoPesLen > 0) flushVideoPes();
+        if (DemuxState.videoPesLen + payloadLen <= <i32>VIDEO_PES_SIZE) {
+          memory.copy(
+            VIDEO_PES_PTR + <usize>DemuxState.videoPesLen,
+            TS_INPUT_PTR + <usize>payloadOffset,
+            <usize>payloadLen,
+          );
+          DemuxState.videoPesLen += payloadLen;
+        }
+      } else if (DemuxState.audioPid >= 0 && pid == DemuxState.audioPid) {
+        if (pusi && DemuxState.audioPesLen > 0) flushAudioPes();
+        if (DemuxState.audioPesLen + payloadLen <= <i32>AUDIO_PES_SIZE) {
+          memory.copy(
+            AUDIO_PES_PTR + <usize>DemuxState.audioPesLen,
+            TS_INPUT_PTR + <usize>payloadOffset,
+            <usize>payloadLen,
+          );
+          DemuxState.audioPesLen += payloadLen;
+        }
+      }
+    }
+
+    i += TS_PACKET_SIZE;
+  }
+
+  if (DemuxState.videoPesLen > 0) flushVideoPes();
+  if (DemuxState.audioPesLen > 0) flushAudioPes();
+}
+
+// Soporte directo para segmentos AAC ADTS crudos (radios HLS solo audio)
+export function demuxRawAacBuffer(byteLength: i32): void {
+  DemuxState.beginSegment();
+  DemuxState.videoPid = -1;
+  DemuxState.audioPid = 0x0101;
+  // Saltar cabecera ID3v2 si está presente (estándar en radios HLS)
+  let start = 0;
+  if (
+    byteLength >= 10 &&
+    load<u8>(TS_INPUT_PTR) == 0x49 &&
+    load<u8>(TS_INPUT_PTR + 1) == 0x44 &&
+    load<u8>(TS_INPUT_PTR + 2) == 0x33
+  ) {
+    const id3Size =
+      ((<i32>(load<u8>(TS_INPUT_PTR + 6) & 0x7F)) << 21) |
+      ((<i32>(load<u8>(TS_INPUT_PTR + 7) & 0x7F)) << 14) |
+      ((<i32>(load<u8>(TS_INPUT_PTR + 8) & 0x7F)) << 7) |
+      <i32>(load<u8>(TS_INPUT_PTR + 9) & 0x7F);
+    start = min(byteLength, 10 + id3Size);
+  }
+  scanAdtsFrames(TS_INPUT_PTR, start, byteLength, DemuxState.expectedAudioPts90k);
+}

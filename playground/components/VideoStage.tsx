@@ -1,0 +1,561 @@
+import { For, Show, createEffect, createSignal, onCleanup, onMount, type Component } from 'solid-js';
+import {
+  IntegratedHlsPlayer,
+  formatTimeHHMM,
+  getChannelNowNext,
+  type Channel,
+  type EpgProgramme,
+  type HlsQualityLevel,
+  type PlaybackStatus,
+  type PlayerTelemetry,
+} from 'stream-wasm';
+import {
+  FullscreenIcon,
+  PauseIcon,
+  PipIcon,
+  PlayIcon,
+  RadioIcon,
+  RefreshIcon,
+  VolumeIcon,
+  VolumeMuteIcon,
+} from './Icons';
+import styles from '../styles/VideoStage.module.css';
+
+interface VideoStageProps {
+  channel: Channel | null;
+  programmes: EpgProgramme[];
+  nowMs: number;
+  onOpenEpg: () => void;
+  onStepChannel: (delta: number) => void;
+}
+
+export const VideoStage: Component<VideoStageProps> = (props) => {
+  let videoRef: HTMLVideoElement | undefined;
+  let shellRef: HTMLDivElement | undefined;
+  let spectrumCanvasRef: HTMLCanvasElement | undefined;
+  let player: IntegratedHlsPlayer | null = null;
+
+  const [status, setStatus] = createSignal<PlaybackStatus>('idle');
+  const [errorMsg, setErrorMsg] = createSignal<string>('');
+  const [isPaused, setIsPaused] = createSignal(false);
+  const [isMuted, setIsMuted] = createSignal(false);
+  const [volume, setVolume] = createSignal(0.85);
+  const [levels, setLevels] = createSignal<HlsQualityLevel[]>([]);
+  const [activeLevel, setActiveLevel] = createSignal(-1);
+  const [isLive, setIsLive] = createSignal(true);
+  const [atLiveEdge, setAtLiveEdge] = createSignal(true);
+  const [controlsPinned, setControlsPinned] = createSignal(true);
+  const [radioLogoFailed, setRadioLogoFailed] = createSignal(false);
+  const [telemetry, setTelemetry] = createSignal<PlayerTelemetry>({
+    engineMode: 'wasm-mse',
+    videoCodec: 'H.264 / AAC',
+    resolution: 'Auto',
+    bitrateKbps: 0,
+    bufferSeconds: 0,
+    wasmPackets: 0,
+    wasmKeyframes: 0,
+    isAudioOnly: false,
+  });
+
+  const isRadioView = () =>
+    props.channel?.mediaType === 'radio' || Boolean(telemetry().isAudioOnly);
+
+  const epg = () =>
+    props.channel
+      ? getChannelNowNext(props.programmes, props.channel, props.nowMs)
+      : null;
+
+  let hideTimer: number | undefined;
+  let spectrumRaf: number | undefined;
+  const fftScratch = new Uint8Array(64);
+
+  const bumpControls = () => {
+    setControlsPinned(true);
+    if (hideTimer) clearTimeout(hideTimer);
+    hideTimer = window.setTimeout(() => {
+      if (!isPaused()) setControlsPinned(false);
+    }, 3000);
+  };
+
+  onMount(() => {
+    if (!videoRef) return;
+    videoRef.volume = volume();
+
+    player = new IntegratedHlsPlayer(videoRef, {
+      onStatus: (nextStatus, err) => {
+        setStatus(nextStatus);
+        setErrorMsg(err || '');
+        if (nextStatus === 'playing') {
+          setIsPaused(false);
+          bumpControls();
+        } else if (nextStatus === 'paused') {
+          setIsPaused(true);
+          setControlsPinned(true);
+        }
+      },
+      onLevels: (lvls, activeIdx) => {
+        setLevels(lvls);
+        setActiveLevel(activeIdx);
+      },
+      onTelemetry: (t) => setTelemetry(t),
+      onLiveState: (live, edge) => {
+        setIsLive(live);
+        setAtLiveEdge(edge);
+      },
+    });
+
+    const onPlay = () => {
+      setIsPaused(false);
+      setStatus('playing');
+    };
+    const onPause = () => {
+      setIsPaused(true);
+      if (status() === 'playing') setStatus('paused');
+    };
+    const onWaiting = () => {
+      if (status() === 'playing') setStatus('buffering');
+    };
+    const onPlaying = () => setStatus('playing');
+    const onVolumeChange = () => {
+      if (!videoRef) return;
+      setIsMuted(videoRef.muted || videoRef.volume === 0);
+      setVolume(videoRef.volume);
+    };
+
+    videoRef.addEventListener('play', onPlay);
+    videoRef.addEventListener('pause', onPause);
+    videoRef.addEventListener('waiting', onWaiting);
+    videoRef.addEventListener('playing', onPlaying);
+    videoRef.addEventListener('volumechange', onVolumeChange);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+        return;
+      }
+      if (e.code === 'Space' || e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        togglePlay();
+      } else if (e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        toggleMute();
+      } else if (e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        toggleFullscreen();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        props.onStepChannel(-1);
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        props.onStepChannel(1);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+
+    const renderSpectrumFrame = (timeMs: number) => {
+      const canvas = spectrumCanvasRef;
+      if (canvas && isRadioView()) {
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          const active = status() === 'playing' && !isPaused();
+          const amp = active ? (isMuted() ? 0.55 : Math.max(0.35, volume())) : 0.08;
+          const phase = timeMs * 0.0045;
+          for (let i = 0; i < fftScratch.length; i++) {
+            if (active) {
+              const wave =
+                0.52 +
+                0.28 * Math.sin(phase + i * 0.37) +
+                0.2 * Math.cos(phase * 1.43 - i * 0.21);
+              fftScratch[i] = Math.max(12, Math.min(255, Math.round(wave * amp * 235)));
+            } else {
+              fftScratch[i] = 18;
+            }
+          }
+
+          const wasm = player?.getWasmEngine();
+          const barCount = 32;
+          let bars: Float32Array;
+          if (wasm) {
+            bars = wasm.computeSpectrumBars(fftScratch, barCount);
+          } else {
+            bars = new Float32Array(barCount);
+            for (let b = 0; b < barCount; b++) {
+              bars[b] = fftScratch[b * 2] / 255;
+            }
+          }
+
+          const w = canvas.width;
+          const h = canvas.height;
+          ctx.clearRect(0, 0, w, h);
+          const gap = 4;
+          const barW = (w - gap * (barCount - 1)) / barCount;
+          for (let b = 0; b < barCount; b++) {
+            const norm = Math.max(0.08, Math.min(1, bars[b]));
+            const barH = Math.max(4, norm * (h - 6));
+            const x = b * (barW + gap);
+            const y = h - barH;
+            ctx.fillStyle = active ? 'rgba(225, 29, 72, 0.85)' : 'rgba(255, 255, 255, 0.22)';
+            ctx.fillRect(x, y, barW, barH);
+          }
+        }
+      }
+      spectrumRaf = requestAnimationFrame(renderSpectrumFrame);
+    };
+    spectrumRaf = requestAnimationFrame(renderSpectrumFrame);
+
+    onCleanup(() => {
+      if (hideTimer) clearTimeout(hideTimer);
+      if (spectrumRaf) cancelAnimationFrame(spectrumRaf);
+      window.removeEventListener('keydown', onKeyDown);
+      videoRef?.removeEventListener('play', onPlay);
+      videoRef?.removeEventListener('pause', onPause);
+      videoRef?.removeEventListener('waiting', onWaiting);
+      videoRef?.removeEventListener('playing', onPlaying);
+      videoRef?.removeEventListener('volumechange', onVolumeChange);
+      player?.destroy();
+    });
+  });
+
+  createEffect(() => {
+    const ch = props.channel;
+    if (ch && player) {
+      setErrorMsg('');
+      setRadioLogoFailed(false);
+      player.load(ch.url, ch.mediaType);
+    }
+  });
+
+  const togglePlay = async () => {
+    if (!videoRef) return;
+    if (videoRef.paused) {
+      try {
+        await videoRef.play();
+      } catch {
+        // Ignore browser gesture restrictions
+      }
+    } else {
+      videoRef.pause();
+    }
+    bumpControls();
+  };
+
+  const toggleMute = () => {
+    if (!videoRef) return;
+    videoRef.muted = !videoRef.muted;
+    setIsMuted(videoRef.muted);
+    bumpControls();
+  };
+
+  const handleVolumeInput = (val: number) => {
+    if (!videoRef) return;
+    videoRef.volume = val;
+    videoRef.muted = val === 0;
+    setVolume(val);
+    setIsMuted(val === 0);
+  };
+
+  const toggleFullscreen = async () => {
+    if (!shellRef) return;
+    if (document.fullscreenElement) {
+      await document.exitFullscreen();
+    } else {
+      await shellRef.requestFullscreen();
+    }
+  };
+
+  const togglePip = async () => {
+    if (!videoRef || isRadioView()) return;
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      } else if (document.pictureInPictureEnabled) {
+        await videoRef.requestPictureInPicture();
+      }
+    } catch {
+      // Ignore unsupported PiP
+    }
+  };
+
+  const retryLoad = () => {
+    if (props.channel && player) {
+      player.load(props.channel.url, props.channel.mediaType);
+    }
+  };
+
+  return (
+    <section class={styles.stage} aria-label="Reproductor de televisión y radio en vivo">
+      <div
+        ref={shellRef}
+        class={`${styles.videoShell} ${controlsPinned() || isPaused() || isRadioView() ? styles.controlsVisible : ''}`}
+        onMouseMove={bumpControls}
+      >
+        <video
+          ref={videoRef}
+          class={isRadioView() ? styles.videoElementAudioOnly : styles.videoElement}
+          playsinline
+          onClick={togglePlay}
+          data-testid="hls-video"
+        />
+
+        <Show when={isRadioView() && props.channel}>
+          {(ch) => (
+            <div class={styles.radioStage} data-testid="radio-stage" onClick={togglePlay}>
+              <div class={styles.radioEmblem}>
+                <Show
+                  when={ch().logo && !radioLogoFailed()}
+                  fallback={<RadioIcon size={34} />}
+                >
+                  <img
+                    src={ch().logo}
+                    alt={ch().name}
+                    class={styles.radioLogo}
+                    referrerPolicy="no-referrer"
+                    onError={() => setRadioLogoFailed(true)}
+                  />
+                </Show>
+              </div>
+              <div class={styles.radioMeta}>
+                <h2 class={styles.radioTitle}>{ch().name}</h2>
+                <span class={styles.radioSubtitle}>
+                  {epg()?.current?.title || `${ch().group} · Emisión de radio en vivo`}
+                </span>
+              </div>
+              <canvas
+                ref={spectrumCanvasRef}
+                width={360}
+                height={52}
+                class={styles.spectrumCanvas}
+                data-testid="radio-spectrum"
+              />
+            </div>
+          )}
+        </Show>
+
+        <Show when={props.channel}>
+          {(ch) => (
+            <div class={styles.topScrim}>
+              <div class={styles.channelHeadingGroup}>
+                <span class={styles.channelOverlayName}>
+                  {ch().number} · {ch().name}
+                </span>
+                <span class={styles.channelOverlayMeta}>
+                  <span>{ch().mediaType === 'radio' ? 'Radio en vivo' : ch().group}</span>
+                  <Show when={epg()?.current}>
+                    <span aria-hidden="true">·</span>
+                    <span>{epg()!.current!.title}</span>
+                  </Show>
+                </span>
+              </div>
+
+              <Show when={isLive()}>
+                <span class={styles.liveBadge}>
+                  <span class={styles.liveDot} aria-hidden="true" />
+                  EN VIVO
+                </span>
+              </Show>
+            </div>
+          )}
+        </Show>
+
+        <Show when={status() === 'loading' || status() === 'buffering'}>
+          <div class={styles.centerOverlay} role="status" aria-live="polite">
+            <div class={styles.spinner} aria-hidden="true" />
+            <span class={styles.statusMessage}>
+              {status() === 'loading'
+                ? `Conectando con ${props.channel?.name || 'el canal'}...`
+                : isRadioView()
+                  ? 'Sincronizando audio en directo...'
+                  : 'Sincronizando señal HLS...'}
+            </span>
+          </div>
+        </Show>
+
+        <Show when={status() === 'error'}>
+          <div class={styles.centerOverlay} role="alert">
+            <span class={styles.statusMessage}>No se pudo reproducir la señal actual</span>
+            <span class={styles.statusSub}>
+              {errorMsg() || 'El servidor de origen no responde o el flujo no es compatible.'}
+            </span>
+            <button type="button" class={styles.retryBtn} onClick={retryLoad}>
+              <RefreshIcon size={15} />
+              Reintentar señal
+            </button>
+          </div>
+        </Show>
+
+        <div class={styles.bottomControls}>
+          <div class={styles.controlsLeft}>
+            <button
+              type="button"
+              class={styles.ctrlBtn}
+              onClick={togglePlay}
+              aria-label={isPaused() ? 'Reproducir' : 'Pausar'}
+            >
+              <Show when={isPaused()} fallback={<PauseIcon size={17} />}>
+                <PlayIcon size={17} />
+              </Show>
+            </button>
+
+            <div class={styles.volumeWrap}>
+              <button
+                type="button"
+                class={styles.ctrlBtn}
+                onClick={toggleMute}
+                aria-label={isMuted() ? 'Activar sonido' : 'Silenciar'}
+              >
+                <Show when={isMuted()} fallback={<VolumeIcon size={17} />}>
+                  <VolumeMuteIcon size={17} />
+                </Show>
+              </button>
+              <input
+                type="range"
+                min="0"
+                max="1"
+                step="0.05"
+                value={isMuted() ? 0 : volume()}
+                aria-label="Control de volumen"
+                class={styles.volumeSlider}
+                onInput={(e) => handleVolumeInput(parseFloat(e.currentTarget.value))}
+              />
+            </div>
+
+            <Show when={isLive() && !atLiveEdge()}>
+              <button
+                type="button"
+                class={styles.liveEdgeBtn}
+                onClick={() => player?.jumpToLiveEdge()}
+              >
+                Ir al vivo
+              </button>
+            </Show>
+          </div>
+
+          <div class={styles.controlsRight}>
+            <span class={styles.telemetryText}>
+              {telemetry().resolution} · {telemetry().engineMode === 'wasm-mse' ? 'WASM TS' : telemetry().engineMode === 'wasm-aac' ? 'WASM AAC' : telemetry().engineMode === 'radio-audio' ? 'RADIO' : telemetry().engineMode.toUpperCase()}
+              {telemetry().bitrateKbps > 0 ? ` · ${telemetry().bitrateKbps} kbps` : ''}
+            </span>
+
+            <Show when={levels().length > 0}>
+              <select
+                class={styles.qualitySelect}
+                aria-label="Calidad de video"
+                value={activeLevel()}
+                onChange={(e) => {
+                  const idx = parseInt(e.currentTarget.value, 10);
+                  player?.setQualityLevel(idx);
+                }}
+              >
+                <For each={levels()}>
+                  {(lvl) => <option value={lvl.index}>{lvl.label}</option>}
+                </For>
+              </select>
+            </Show>
+
+            <Show when={!isRadioView()}>
+              <button
+                type="button"
+                class={styles.ctrlBtn}
+                onClick={togglePip}
+                aria-label="Imagen sobre imagen"
+              >
+                <PipIcon size={17} />
+              </button>
+
+              <button
+                type="button"
+                class={styles.ctrlBtn}
+                onClick={toggleFullscreen}
+                aria-label="Pantalla completa"
+              >
+                <FullscreenIcon size={17} />
+              </button>
+            </Show>
+          </div>
+        </div>
+      </div>
+
+      <Show when={props.channel}>
+        {(ch) => (
+          <div class={styles.epgStrip} data-testid="now-next-epg">
+            <div class={styles.nowBlock}>
+              <div class={styles.blockEyebrow}>
+                <span>Ahora en {ch().name}</span>
+                <Show when={epg()?.current}>
+                  <span aria-hidden="true">·</span>
+                  <span class="tabular">
+                    {formatTimeHHMM(epg()!.current!.startMs)} – {formatTimeHHMM(epg()!.current!.stopMs)}
+                  </span>
+                </Show>
+              </div>
+
+              <h2 class={styles.nowTitle}>
+                {epg()?.current?.title || 'Emisión continua en directo'}
+              </h2>
+
+              <p class={styles.nowDesc}>
+                {epg()?.current?.description ||
+                  `Señal en directo perteneciente a la categoría ${ch().group}.`}
+              </p>
+
+              <Show when={epg()?.current}>
+                <div class={styles.progressRow}>
+                  <div class={styles.epgTrack}>
+                    <div
+                      class={styles.epgFill}
+                      style={{ width: `${epg()!.progressPercent}%` }}
+                    />
+                  </div>
+                  <span class={styles.remainingText}>
+                    Restan {epg()!.remainingMinutes} min
+                  </span>
+                </div>
+              </Show>
+            </div>
+
+            <div class={styles.nextBlock}>
+              <div class={styles.nextHeader}>
+                <span class={styles.blockEyebrow}>A continuación</span>
+                <button
+                  type="button"
+                  class={styles.openEpgBtn}
+                  onClick={() => props.onOpenEpg()}
+                >
+                  Ver guía completa
+                </button>
+              </div>
+
+              <Show
+                when={epg()?.next}
+                fallback={
+                  <span class={styles.nowDesc}>
+                    Sin programación posterior cargada para este canal.
+                  </span>
+                }
+              >
+                {(nextProg) => (
+                  <>
+                    <h3 class={styles.nextTitle}>{nextProg().title}</h3>
+                    <div class={styles.upcomingMiniList}>
+                      <For each={epg()?.upcoming.slice(0, 3) || []}>
+                        {(item) => (
+                          <div class={styles.upcomingRow}>
+                            <span class={styles.upcomingTime}>
+                              {formatTimeHHMM(item.startMs)}
+                            </span>
+                            <span class={styles.upcomingName}>{item.title}</span>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </>
+                )}
+              </Show>
+            </div>
+          </div>
+        )}
+      </Show>
+    </section>
+  );
+};

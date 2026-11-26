@@ -1,0 +1,174 @@
+.header {
+  height: var(--topbar-height);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 0 20px;
+  background-color: var(--bg-surface);
+  border-bottom: 1px solid var(--border-hairline);
+  z-index: 30;
+}
+
+.brandZone {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.mobileMenuBtn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-hairline);
+  transition: background-color 150ms var(--ease-out), color 150ms var(--ease-out);
+}
+
+.mobileMenuBtn:hover {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.brand {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nav {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+
+.navBtn {
+  position: relative;
+  padding: 8px 2px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: color 150ms var(--ease-out);
+}
+
+.navBtn:hover {
+  color: var(--text-primary);
+}
+
+.navBtnActive {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.navBtnActive::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background-color: var(--accent-live);
+  border-radius: 2px;
+}
+
+.actionZone {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.importBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: var(--radius-sm);
+  background-color: var(--accent-primary);
+  color: var(--accent-primary-ink);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: opacity 150ms var(--ease-out), transform 150ms var(--ease-out);
+}
+
+.importBtn:hover {
+  opacity: 0.9;
+}
+
+.importBtn:active {
+  transform: scale(0.98);
+}
+
+@media (max-width: 900px) {
+  .header {
+    padding: 0 12px;
+    gap: 10px;
+  }
+
+  .mobileMenuBtn {
+    display: inline-flex;
+  }
+
+  .nav {
+    gap: 12px;
+  }
+
+  .navBtn {
+    font-size: 13px;
+  }
+
+  .importBtnText {
+    display: none;
+  }
+
+  .importBtn {
+    padding: 8px 10px;
+  }
+}
+
+@media (max-width: 480px) {
+  .header {
+    padding: 0 10px;
+    gap: 8px;
+  }
+
+  .brandZone {
+    gap: 8px;
+  }
+
+  .brand {
+    font-size: 15px;
+  }
+
+  .mobileMenuBtn {
+    width: 32px;
+    height: 32px;
+  }
+
+  .nav {
+    gap: 10px;
+  }
+
+  .navBtn {
+    font-size: 12px;
+    padding: 6px 0;
+  }
+
+  .importBtn {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    justify-content: center;
+  }
+}
