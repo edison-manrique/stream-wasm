@@ -45,6 +45,7 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
   const [activeLevel, setActiveLevel] = createSignal(-1);
   const [isLive, setIsLive] = createSignal(true);
   const [atLiveEdge, setAtLiveEdge] = createSignal(true);
+  const [isFullscreen, setIsFullscreen] = createSignal(false);
   const [controlsPinned, setControlsPinned] = createSignal(true);
   const [radioLogoFailed, setRadioLogoFailed] = createSignal(false);
   const [telemetry, setTelemetry] = createSignal<PlayerTelemetry>({
@@ -69,13 +70,16 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
   let hideTimer: number | undefined;
   let spectrumRaf: number | undefined;
   const fftScratch = new Uint8Array(64);
+  const spectrumBarsScratch = new Float32Array(32);
 
   const bumpControls = () => {
     setControlsPinned(true);
     if (hideTimer) clearTimeout(hideTimer);
     hideTimer = window.setTimeout(() => {
-      if (!isPaused()) setControlsPinned(false);
-    }, 3000);
+      if (!isPaused() && !isRadioView() && status() !== 'error') {
+        setControlsPinned(false);
+      }
+    }, 2500);
   };
 
   onMount(() => {
@@ -152,7 +156,16 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
       }
     };
 
+    const onFullscreenChange = () => {
+      const fs = Boolean(document.fullscreenElement);
+      setIsFullscreen(fs);
+      if (fs) {
+        bumpControls();
+      }
+    };
+
     window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('fullscreenchange', onFullscreenChange);
 
     const renderSpectrumFrame = (timeMs: number) => {
       const canvas = spectrumCanvasRef;
@@ -178,12 +191,12 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
           const barCount = 32;
           let bars: Float32Array;
           if (wasm) {
-            bars = wasm.computeSpectrumBars(fftScratch, barCount);
+            bars = wasm.computeSpectrumBars(fftScratch, barCount, spectrumBarsScratch);
           } else {
-            bars = new Float32Array(barCount);
             for (let b = 0; b < barCount; b++) {
-              bars[b] = fftScratch[b * 2] / 255;
+              spectrumBarsScratch[b] = fftScratch[b * 2] / 255;
             }
+            bars = spectrumBarsScratch;
           }
 
           const w = canvas.width;
@@ -209,6 +222,7 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
       if (hideTimer) clearTimeout(hideTimer);
       if (spectrumRaf) cancelAnimationFrame(spectrumRaf);
       window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
       videoRef?.removeEventListener('play', onPlay);
       videoRef?.removeEventListener('pause', onPause);
       videoRef?.removeEventListener('waiting', onWaiting);
@@ -288,8 +302,21 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
     <section class={styles.stage} aria-label="Reproductor de televisión y radio en vivo">
       <div
         ref={shellRef}
-        class={`${styles.videoShell} ${controlsPinned() || isPaused() || isRadioView() ? styles.controlsVisible : ''}`}
+        class={`${styles.videoShell} ${isFullscreen() ? styles.fullscreenShell : ''} ${
+          controlsPinned() || isPaused() || isRadioView() || status() === 'error'
+            ? styles.controlsVisible
+            : ''
+        }`}
         onMouseMove={bumpControls}
+        onMouseEnter={bumpControls}
+        onMouseLeave={() => {
+          if (!isPaused() && !isRadioView() && status() !== 'error') {
+            if (hideTimer) clearTimeout(hideTimer);
+            setControlsPinned(false);
+          }
+        }}
+        onTouchStart={bumpControls}
+        data-testid="video-shell"
       >
         <video
           ref={videoRef}
@@ -392,7 +419,10 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
             <button
               type="button"
               class={styles.ctrlBtn}
-              onClick={togglePlay}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                void togglePlay();
+              }}
               aria-label={isPaused() ? 'Reproducir' : 'Pausar'}
             >
               <Show when={isPaused()} fallback={<PauseIcon size={17} />}>
@@ -404,7 +434,10 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
               <button
                 type="button"
                 class={styles.ctrlBtn}
-                onClick={toggleMute}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  toggleMute();
+                }}
                 aria-label={isMuted() ? 'Activar sonido' : 'Silenciar'}
               >
                 <Show when={isMuted()} fallback={<VolumeIcon size={17} />}>
@@ -419,7 +452,11 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
                 value={isMuted() ? 0 : volume()}
                 aria-label="Control de volumen"
                 class={styles.volumeSlider}
-                onInput={(e) => handleVolumeInput(parseFloat(e.currentTarget.value))}
+                onInput={(e) => {
+                  handleVolumeInput(parseFloat(e.currentTarget.value));
+                  bumpControls();
+                }}
+                onChange={(e) => e.currentTarget.blur()}
               />
             </div>
 
@@ -427,7 +464,11 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
               <button
                 type="button"
                 class={styles.liveEdgeBtn}
-                onClick={() => player?.jumpToLiveEdge()}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  player?.jumpToLiveEdge();
+                  bumpControls();
+                }}
               >
                 Ir al vivo
               </button>
@@ -445,9 +486,12 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
                 class={styles.qualitySelect}
                 aria-label="Calidad de video"
                 value={activeLevel()}
+                onMouseDown={bumpControls}
                 onChange={(e) => {
                   const idx = parseInt(e.currentTarget.value, 10);
-                  player?.setQualityLevel(idx);
+                  e.currentTarget.blur();
+                  bumpControls();
+                  void player?.setQualityLevel(idx);
                 }}
               >
                 <For each={levels()}>
@@ -460,7 +504,11 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
               <button
                 type="button"
                 class={styles.ctrlBtn}
-                onClick={togglePip}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  void togglePip();
+                  bumpControls();
+                }}
                 aria-label="Imagen sobre imagen"
               >
                 <PipIcon size={17} />
@@ -469,7 +517,11 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
               <button
                 type="button"
                 class={styles.ctrlBtn}
-                onClick={toggleFullscreen}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  void toggleFullscreen();
+                  bumpControls();
+                }}
                 aria-label="Pantalla completa"
               >
                 <FullscreenIcon size={17} />

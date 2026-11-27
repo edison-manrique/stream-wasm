@@ -1,18 +1,19 @@
 /**
  * ═══════════════════════════════════════════════════════════════════════════
- *  arena.ts — Arena global zero-alloc para Canalux HLS/MPEG-TS/Audio WASM
+ *  arena.ts — Arena global zero-alloc para stream-wasm HLS/MPEG-TS/Audio WASM
  * ═══════════════════════════════════════════════════════════════════════════
  *
  * Reserva TODO en el DATA SEGMENT (`memory.data`): NUNCA heap.alloc, NUNCA
- * memory.grow en tiempo de ejecución. Siete regiones disjuntas fijas:
+ * memory.grow en tiempo de ejecución. Regiones disjuntas fijas:
  *
  *   1) PARAM_IN       I/O entrada (1 KiB)
  *   2) PARAM_OUT      I/O salida & telemetría (1 KiB)
  *   3) SCRATCH_WORK   Arena bump save/restore para RBSP/headers (32 KiB)
- *   4) TS_INPUT       Buffer de entrada MPEG-TS / AAC ADTS (4 MiB)
- *   5) DEMUX_SOA      PES Video/Audio + SPS/PPS + Carriles SoA de muestras
- *   6) MDAT_STAGE     Payloads AVCC Video (3 MiB) + AAC Audio (512 KiB)
- *   7) FMP4_OUT       Segmento Init ftyp+moov (8 KiB) + Media moof+mdat (4 MiB)
+ *   4) CRC32_TABLE    Tabla IEEE CRC32 precomputada (1 KiB)
+ *   5) TS_INPUT       Buffer de entrada MPEG-TS / AAC ADTS (16 MiB)
+ *   6) DEMUX_SOA      PES Video/Audio + SPS/PPS + Carriles SoA de muestras
+ *   7) MDAT_STAGE     Payloads AVCC Video (12 MiB) + AAC Audio (1 MiB)
+ *   8) FMP4_OUT       Segmento Init ftyp+moov (8 KiB) + Media moof+mdat (16 MiB)
  */
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -27,9 +28,10 @@ export const MAX_SPS_PPS_BYTES: usize = 256;
 export const PARAM_IN_SIZE: usize = 1024;          // 1 KiB
 export const PARAM_OUT_SIZE: usize = 1024;         // 1 KiB
 export const WORK_SIZE: usize = 32768;             // 32 KiB bump scratch
+export const CRC32_TABLE_SIZE: usize = 1024;       // 256 x u32 lookup table
 
-export const TS_INPUT_SIZE: usize = 8388608;       // 8 MiB max segment input
-export const VIDEO_PES_SIZE: usize = 2097152;      // 2 MiB PES reassembly
+export const TS_INPUT_SIZE: usize = 16777216;      // 16 MiB max segment input
+export const VIDEO_PES_SIZE: usize = 4194304;      // 4 MiB PES reassembly
 export const AUDIO_PES_SIZE: usize = 262144;       // 256 KiB PES reassembly
 
 // Video SoA: u64 pts + u64 dts + i32 off + i32 size + u32 dur + u8 key
@@ -45,11 +47,11 @@ export const AUDIO_SOA_SIZE: usize = A_U64_BYTES + A_U32_BYTES * 3;
 
 export const SPECTRUM_OUT_SIZE: usize = (<usize>MAX_SPECTRUM_BINS) << 2; // 256 B f32
 
-export const VIDEO_MDAT_CAP: usize = 6291456;      // 6 MiB
+export const VIDEO_MDAT_CAP: usize = 12582912;     // 12 MiB
 export const AUDIO_MDAT_CAP: usize = 1048576;      // 1 MiB
 
 export const INIT_OUT_CAP: usize = 8192;           // 8 KiB
-export const MEDIA_OUT_CAP: usize = 8388608;       // 8 MiB
+export const MEDIA_OUT_CAP: usize = 16777216;      // 16 MiB
 
 export const DEMUX_STATE_SIZE: usize =
   VIDEO_PES_SIZE +
@@ -66,6 +68,7 @@ export const TOTAL_ARENA_SIZE: usize =
   PARAM_IN_SIZE +
   PARAM_OUT_SIZE +
   WORK_SIZE +
+  CRC32_TABLE_SIZE +
   TS_INPUT_SIZE +
   DEMUX_STATE_SIZE +
   MDAT_STAGE_SIZE +
@@ -78,13 +81,14 @@ export const TOTAL_ARENA_SIZE: usize =
 const ARENA_BASE: usize = memory.data(<i32>TOTAL_ARENA_SIZE, 16);
 
 // ═══════════════════════════════════════════════════════════════════════════
-// PUNTEROS ESTÁTICOS DE LOS 7 MUNDOS DISJUNTOS
+// PUNTEROS ESTÁTICOS DE LOS MUNDOS DISJUNTOS
 // ═══════════════════════════════════════════════════════════════════════════
 
 export const PARAM_IN_PTR: usize = ARENA_BASE;
 export const PARAM_OUT_PTR: usize = PARAM_IN_PTR + PARAM_IN_SIZE;
 export const SCRATCH_WORK_PTR: usize = PARAM_OUT_PTR + PARAM_OUT_SIZE;
-export const TS_INPUT_PTR: usize = SCRATCH_WORK_PTR + WORK_SIZE;
+export const CRC32_TABLE_PTR: usize = SCRATCH_WORK_PTR + WORK_SIZE;
+export const TS_INPUT_PTR: usize = CRC32_TABLE_PTR + CRC32_TABLE_SIZE;
 
 export const VIDEO_PES_PTR: usize = TS_INPUT_PTR + TS_INPUT_SIZE;
 export const AUDIO_PES_PTR: usize = VIDEO_PES_PTR + VIDEO_PES_SIZE;

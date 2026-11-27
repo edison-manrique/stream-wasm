@@ -4,6 +4,7 @@ import {
   A_PTS_PTR,
   A_SIZE_PTR,
   INIT_OUT_PTR,
+  MEDIA_OUT_CAP,
   MEDIA_OUT_PTR,
   PPS_BUF_PTR,
   SPS_BUF_PTR,
@@ -384,12 +385,13 @@ export function buildMediaSegmentZeroAlloc(): void {
 
   // Calcular duraciones de video en el carril V_DUR_PTR
   for (let i = 0; i < vCount; i++) {
-    let dur: u32 = 3000;
+    let dur: u32 = DemuxState.lastVideoDur;
     if (i + 1 < vCount) {
       const curDts = load<u64>(V_DTS_PTR + (<usize>i << 3));
       const nxtDts = load<u64>(V_DTS_PTR + (<usize>(i + 1) << 3));
-      const diff = nxtDts > curDts ? <u32>(nxtDts - curDts) : 3000;
-      dur = diff > 0 && diff < 90000 ? diff : 3000;
+      const diff = nxtDts > curDts ? <u32>(nxtDts - curDts) : DemuxState.lastVideoDur;
+      dur = diff > 0 && diff < 90000 ? diff : DemuxState.lastVideoDur;
+      DemuxState.lastVideoDur = dur;
     } else if (i > 0) {
       dur = load<u32>(V_DUR_PTR + (<usize>(i - 1) << 2));
     }
@@ -493,6 +495,12 @@ export function buildMediaSegmentZeroAlloc(): void {
   }
   if (audioDataOffsetPatch >= 0) {
     patchU32(base, audioDataOffsetPatch, <u32>(moofSize + 8 + DemuxState.videoMdatLen));
+  }
+
+  const payloadBytes = (hasVideo ? DemuxState.videoMdatLen : 0) + (hasAudio ? DemuxState.audioMdatLen : 0);
+  if (pos + 8 + payloadBytes > <i32>MEDIA_OUT_CAP) {
+    MuxState.mediaLen = 0;
+    return;
   }
 
   const mdatStart = pos;

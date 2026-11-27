@@ -1,15 +1,26 @@
-import { Arena } from './arena';
+import { Arena, CRC32_TABLE_PTR } from './arena';
 
-// IEEE / MPEG-2 CRC32 zero-alloc sobre puntero en memoria WASM
+function ensureCrcTable(): void {
+  // Recomputa automáticamente si Arena.wipe() limpió la memoria
+  if (load<u32>(CRC32_TABLE_PTR + 4) != 0) return;
+  for (let n: u32 = 0; n < 256; n++) {
+    let c: u32 = n;
+    for (let k = 0; k < 8; k++) {
+      const mask = <u32>(-(<i32>(c & 1)));
+      c = (c >> 1) ^ (0xEDB88320 & mask);
+    }
+    store<u32>(CRC32_TABLE_PTR + (<usize>n << 2), c);
+  }
+}
+
+// IEEE / MPEG-2 CRC32 zero-alloc por tabla estática sobre puntero en memoria WASM
 export function crc32Ptr(ptr: usize, len: i32): u32 {
+  if (len <= 0) return 0;
+  ensureCrcTable();
   let crc: u32 = 0xFFFFFFFF;
   for (let i = 0; i < len; i++) {
-    const byte = <u32>load<u8>(ptr + <usize>i);
-    crc ^= byte;
-    for (let j = 0; j < 8; j++) {
-      const mask = <u32>(-(<i32>(crc & 1)));
-      crc = (crc >> 1) ^ (0xEDB88320 & mask);
-    }
+    const idx = (crc ^ <u32>load<u8>(ptr + <usize>i)) & 0xFF;
+    crc = (crc >> 8) ^ load<u32>(CRC32_TABLE_PTR + (<usize>idx << 2));
   }
   return ~crc;
 }
@@ -85,13 +96,14 @@ export function parseSpsZeroAlloc(spsPtr: usize, spsLen: i32): void {
   SpsMetadata.level = load<u8>(spsPtr + 3);
 
   const saved = Arena.save();
-  const rbspPtr = Arena.alloc(<usize>spsLen);
+  const cappedLen = min(spsLen, 256);
+  const rbspPtr = Arena.alloc(<usize>cappedLen);
   let rbspLen = 0;
 
   let i = 1;
-  while (i < spsLen) {
+  while (i < cappedLen) {
     if (
-      i + 2 < spsLen &&
+      i + 2 < cappedLen &&
       load<u8>(spsPtr + <usize>i) == 0 &&
       load<u8>(spsPtr + <usize>(i + 1)) == 0 &&
       load<u8>(spsPtr + <usize>(i + 2)) == 3
@@ -105,6 +117,11 @@ export function parseSpsZeroAlloc(spsPtr: usize, spsLen: i32): void {
       rbspLen++;
       i++;
     }
+  }
+
+  if (rbspLen < 4) {
+    Arena.restore(saved);
+    return;
   }
 
   brInit(rbspPtr, rbspLen);

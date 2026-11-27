@@ -21,6 +21,11 @@
   border-bottom: 1px solid var(--border-hairline);
 }
 
+.fullscreenShell:not(.controlsVisible),
+.fullscreenShell:not(.controlsVisible) .videoElement {
+  cursor: none;
+}
+
 .videoElement {
   width: 100%;
   height: 100%;
@@ -113,9 +118,8 @@
   transition: opacity 200ms var(--ease-out);
 }
 
-.videoShell:hover .topScrim,
-.videoShell:focus-within .topScrim,
-.controlsVisible .topScrim {
+.controlsVisible .topScrim,
+.videoShell:has(:focus-visible) .topScrim {
   opacity: 1;
 }
 
@@ -230,14 +234,15 @@
   justify-content: space-between;
   gap: 16px;
   opacity: 0;
+  pointer-events: none;
   transition: opacity 200ms var(--ease-out);
   z-index: 6;
 }
 
-.videoShell:hover .bottomControls,
-.videoShell:focus-within .bottomControls,
-.controlsVisible .bottomControls {
+.controlsVisible .bottomControls,
+.videoShell:has(:focus-visible) .bottomControls {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .controlsLeft,

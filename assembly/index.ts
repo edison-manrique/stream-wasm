@@ -1,4 +1,4 @@
-// Entry point modular de Canalux HLS / MPEG-TS / Audio Radio WASM Engine (Zero-Alloc Arena)
+// Entry point modular de stream-wasm HLS / MPEG-TS / Audio Radio WASM Engine (Zero-Alloc Arena)
 
 import {
   Arena,
@@ -132,16 +132,17 @@ export function computeSpectrumBars(fftBinCount: i32, outBarCount: i32): void {
   const bars = min(outBarCount, MAX_SPECTRUM_BINS);
   if (bars <= 0 || fftBinCount <= 0) return;
   const usableBins = max(1, (fftBinCount * 3) / 4);
-  const step = max(1, usableBins / bars);
 
   for (let b = 0; b < bars; b++) {
+    const startBin = (b * usableBins) / bars;
+    const endBin = max(startBin + 1, ((b + 1) * usableBins) / bars);
     let sum: f32 = 0.0;
-    const startBin = b * step;
-    for (let k = 0; k < step; k++) {
-      const idx = min(fftBinCount - 1, startBin + k);
-      sum += <f32>load<u8>(TS_INPUT_PTR + <usize>idx) / 255.0;
+    let count: i32 = 0;
+    for (let k = startBin; k < endBin && k < fftBinCount; k++) {
+      sum += <f32>load<u8>(TS_INPUT_PTR + <usize>k) / 255.0;
+      count++;
     }
-    const target = sum / <f32>step;
+    const target: f32 = count > 0 ? sum / <f32>count : 0.0;
     const prev = load<f32>(SPECTRUM_OUT_PTR + (<usize>b << 2));
     // Suavizado temporal asimétrico (ataque rápido, caída suave)
     const smoothed: f32 = target > prev ? prev + (target - prev) * 0.55 : prev * 0.84 + target * 0.16;

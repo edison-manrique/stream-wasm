@@ -70,6 +70,35 @@ function getDefaultWasmUrl(): string {
   return `${base.endsWith('/') ? base : `${base}/`}wasm/hls-engine.wasm`;
 }
 
+const moduleCache = new Map<string, Promise<WebAssembly.Module>>();
+
+async function compileWasmFromUrl(url: string): Promise<WebAssembly.Module> {
+  const existing = moduleCache.get(url);
+  if (existing) return existing;
+
+  const promise = (async () => {
+    const response = await fetch(url);
+    if (!response.ok) {
+      throw new Error(`No se pudo cargar el módulo WebAssembly (${response.status})`);
+    }
+    if (typeof WebAssembly.compileStreaming === 'function') {
+      try {
+        return await WebAssembly.compileStreaming(response.clone());
+      } catch {
+        // Fallback when MIME type is not application/wasm
+      }
+    }
+    const bytes = await response.arrayBuffer();
+    return await WebAssembly.compile(bytes);
+  })().catch((err) => {
+    moduleCache.delete(url);
+    throw err;
+  });
+
+  moduleCache.set(url, promise);
+  return promise;
+}
+
 export class HlsWasmEngine {
   private exports: HlsWasmExports;
   private paramInPtr: number;
@@ -77,6 +106,11 @@ export class HlsWasmEngine {
   private inputPtr: number;
   private maxInputSize: number;
   private spectrumOutPtr: number;
+  private initPtr: number;
+
+  private cachedBuffer: ArrayBufferLike | null = null;
+  private memU8!: Uint8Array;
+  private memView!: DataView;
 
   private constructor(instance: WebAssembly.Instance) {
     this.exports = instance.exports as HlsWasmExports;
@@ -85,6 +119,17 @@ export class HlsWasmEngine {
     this.inputPtr = this.exports.getInputPtr();
     this.maxInputSize = this.exports.getMaxInputSize();
     this.spectrumOutPtr = this.exports.getSpectrumOutPtr();
+    this.initPtr = this.exports.getInitSegmentPtr();
+    this.refreshViews();
+  }
+
+  private refreshViews(): void {
+    const buf = this.exports.memory.buffer;
+    if (this.cachedBuffer !== buf) {
+      this.cachedBuffer = buf;
+      this.memU8 = new Uint8Array(buf);
+      this.memView = new DataView(buf);
+    }
   }
 
   static async create(
@@ -98,24 +143,22 @@ export class HlsWasmEngine {
       },
     };
 
-    let result: WebAssembly.WebAssemblyInstantiatedSource;
+    let instance: WebAssembly.Instance;
 
     if (typeof wasmUrlOrBytes === 'string') {
-      const response = await fetch(wasmUrlOrBytes);
-      if (!response.ok) {
-        throw new Error(`No se pudo cargar el módulo WebAssembly (${response.status})`);
-      }
-      const bytes = await response.arrayBuffer();
-      result = await WebAssembly.instantiate(bytes, imports);
+      const mod = await compileWasmFromUrl(wasmUrlOrBytes);
+      instance = await WebAssembly.instantiate(mod, imports);
     } else if (wasmUrlOrBytes instanceof Uint8Array) {
       const copy = new Uint8Array(wasmUrlOrBytes.byteLength);
       copy.set(wasmUrlOrBytes);
-      result = await WebAssembly.instantiate(copy.buffer, imports);
+      const result = await WebAssembly.instantiate(copy.buffer, imports);
+      instance = result.instance;
     } else {
-      result = await WebAssembly.instantiate(wasmUrlOrBytes, imports);
+      const result = await WebAssembly.instantiate(wasmUrlOrBytes, imports);
+      instance = result.instance;
     }
 
-    return new HlsWasmEngine(result.instance);
+    return new HlsWasmEngine(instance);
   }
 
   reset(): void {
@@ -130,8 +173,8 @@ export class HlsWasmEngine {
     if (data.byteLength > this.maxInputSize) {
       throw new Error(`Buffer excede capacidad estática del Arena (${this.maxInputSize} B)`);
     }
-    const mem = new Uint8Array(this.exports.memory.buffer);
-    mem.set(data, this.inputPtr);
+    this.refreshViews();
+    this.memU8.set(data, this.inputPtr);
     return this.exports.crc32(this.inputPtr, data.byteLength) >>> 0;
   }
 
@@ -139,12 +182,18 @@ export class HlsWasmEngine {
     return this.exports.computeThroughputKbps(bytes, durationMs);
   }
 
-  computeSpectrumBars(fftBins: Uint8Array, barCount = 32): Float32Array {
+  computeSpectrumBars(fftBins: Uint8Array, barCount = 32, out?: Float32Array): Float32Array {
+    const bars = Math.max(1, Math.min(64, barCount));
     const count = Math.min(fftBins.byteLength, this.maxInputSize);
-    const mem = new Uint8Array(this.exports.memory.buffer);
-    mem.set(fftBins.subarray(0, count), this.inputPtr);
-    this.exports.computeSpectrumBars(count, barCount);
-    return new Float32Array(this.exports.memory.buffer, this.spectrumOutPtr, barCount).slice();
+    this.refreshViews();
+    this.memU8.set(count === fftBins.byteLength ? fftBins : fftBins.subarray(0, count), this.inputPtr);
+    this.exports.computeSpectrumBars(count, bars);
+    const src = new Float32Array(this.cachedBuffer!, this.spectrumOutPtr, bars);
+    if (out && out.length >= bars) {
+      out.set(src);
+      return out;
+    }
+    return src.slice();
   }
 
   remuxTsSegment(tsBytes: Uint8Array): WasmRemuxResult {
@@ -161,12 +210,11 @@ export class HlsWasmEngine {
     }
 
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    const mem = new Uint8Array(this.exports.memory.buffer);
-    mem.set(bytes, this.inputPtr);
+    this.refreshViews();
+    this.memU8.set(bytes, this.inputPtr);
 
-    const view = new DataView(this.exports.memory.buffer);
-    view.setInt32(this.paramInPtr + IN_BYTE_LENGTH, bytes.byteLength, true);
-    view.setInt32(this.paramInPtr + IN_MODE_FLAGS, mode, true);
+    this.memView.setInt32(this.paramInPtr + IN_BYTE_LENGTH, bytes.byteLength, true);
+    this.memView.setInt32(this.paramInPtr + IN_MODE_FLAGS, mode, true);
 
     const produced = this.exports.runRemuxFromParams();
     const elapsedMs = Math.max(
@@ -174,14 +222,17 @@ export class HlsWasmEngine {
       (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0,
     );
 
+    this.refreshViews();
+    const view = this.memView;
+    const mem = this.memU8;
+
     const hasOutput = view.getInt32(this.paramOutPtr + OUT_HAS_OUTPUT, true) === 1 && produced === 1;
     const initLen = view.getInt32(this.paramOutPtr + OUT_INIT_LEN, true);
     const mediaLen = view.getInt32(this.paramOutPtr + OUT_MEDIA_LEN, true);
 
-    const initPtr = this.exports.getInitSegmentPtr();
     const mediaPtr = this.exports.getMediaSegmentPtr();
 
-    const initSegment = initLen > 0 ? mem.slice(initPtr, initPtr + initLen) : null;
+    const initSegment = initLen > 0 ? mem.slice(this.initPtr, this.initPtr + initLen) : null;
     const mediaSegment = hasOutput && mediaLen > 0 ? mem.slice(mediaPtr, mediaPtr + mediaLen) : null;
 
     const videoPid = view.getInt32(this.paramOutPtr + OUT_VIDEO_PID, true);
@@ -196,13 +247,13 @@ export class HlsWasmEngine {
     const audioProfile = view.getInt32(this.paramOutPtr + OUT_AUDIO_PROFILE, true);
     const lastPtsMs = view.getFloat64(this.paramOutPtr + OUT_LAST_PTS_MS, true);
 
-    const avcHex = avcCode.toString(16).padStart(6, '0').toUpperCase();
+    const avcHex = (avcCode > 0 ? avcCode : 0x42e01e).toString(16).padStart(6, '0').toUpperCase();
     const codecs: string[] = [];
     if (videoPid >= 0 && width > 0) {
       codecs.push(`avc1.${avcHex}`);
     }
     if (audioPid >= 0) {
-      codecs.push(`mp4a.40.${audioProfile}`);
+      codecs.push(`mp4a.40.${audioProfile > 0 ? audioProfile : 2}`);
     }
     const codecString =
       codecs.length > 0

@@ -176,15 +176,25 @@ test('AssemblyScript WASM Engine remuxes raw AAC ADTS HLS audio segments (Radio 
   assert.equal(containsFourCC(result.mediaSegment!, 'moof'), true);
   assert.equal(containsFourCC(result.mediaSegment!, 'mdat'), true);
 
+  assert.equal(engine.crc32(new TextEncoder().encode('123456789')), 0xCBF43926);
+
   const bins = new Uint8Array(64).fill(180);
-  const bars = engine.computeSpectrumBars(bins, 16);
-  assert.equal(bars.length, 16);
-  assert.ok(bars[0] > 0.35 && bars[0] <= 1.0);
+  // Verificar que computeSpectrumBars soporta buffer reutilizable sin reasignar y clamping
+  const reusableOut = new Float32Array(16);
+  const returned = engine.computeSpectrumBars(bins, 16, reusableOut);
+  assert.equal(returned, reusableOut);
+  assert.ok(reusableOut[0] > 0.35 && reusableOut[0] <= 1.0);
   const bars2 = engine.computeSpectrumBars(bins, 16);
-  assert.ok(bars2[0] > bars[0] && bars2[0] <= 1.0);
+  assert.ok(bars2[0] > reusableOut[0] && bars2[0] <= 1.0);
 
   engine.secureWipe();
   assert.equal(engine.crc32(new TextEncoder().encode('123456789')), 0xCBF43926);
+
+  // Verificar que el Arena soporta buffers > 8 MiB (ej. 1080p high bitrate hasta 16 MiB)
+  assert.doesNotThrow(() => {
+    const nineMb = new Uint8Array(9 * 1024 * 1024);
+    assert.equal(typeof engine.crc32(nineMb), 'number');
+  });
 });
 
 test('M3U parser extracts channels, iptv-org metadata, and Radio audio-only entries', () => {

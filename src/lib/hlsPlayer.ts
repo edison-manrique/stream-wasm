@@ -97,6 +97,7 @@ export class IntegratedHlsPlayer {
   private currentCodecString = '';
   private appendChain: Promise<void> = Promise.resolve();
   private hasSeekedInitial = false;
+  private pendingResumeTime: number | null = null;
   private totalWasmPackets = 0;
   private totalWasmKeyframes = 0;
   private radioFallbackHandler: (() => void) | null = null;
@@ -128,6 +129,7 @@ export class IntegratedHlsPlayer {
     this.activeLevelIndex = -1;
     this.preferProxy = false;
     this.hasSeekedInitial = false;
+    this.pendingResumeTime = null;
     this.totalWasmPackets = 0;
     this.totalWasmKeyframes = 0;
 
@@ -316,17 +318,11 @@ export class IntegratedHlsPlayer {
     this.appendedSequences.clear();
     this.pendingSegments = [];
     this.lastInitUri = null;
+    this.appendChain = Promise.resolve();
+    this.hasSeekedInitial = false;
+    this.pendingResumeTime = !this.isLiveStream && currentTime > 0 ? currentTime : null;
     this.wasmEngine?.reset();
-
-    if (this.sourceBuffer && this.mediaSource?.readyState === 'open') {
-      try {
-        if (!this.sourceBuffer.updating && this.video.buffered.length > 0) {
-          this.sourceBuffer.remove(0, Infinity);
-        }
-      } catch {
-        this.teardownMseOnly();
-      }
-    }
+    this.teardownMseOnly();
 
     this.mediaUrl = this.levels[levelIndex].url;
     this.callbacks.onStatus('loading');
@@ -390,7 +386,7 @@ export class IntegratedHlsPlayer {
     }
 
     if (this.isLiveStream) {
-      const startIdx = Math.max(0, manifest.segments.length - 3);
+      const startIdx = Math.max(0, manifest.segments.length - 2);
       for (let i = startIdx; i < manifest.segments.length; i++) {
         this.enqueueSegmentIfNew(manifest.segments[i]);
       }
@@ -418,7 +414,7 @@ export class IntegratedHlsPlayer {
         this.pumpQueue(signal);
         this.updateBufferTelemetry();
       }
-    }, 600);
+    }, 450);
   }
 
   private enqueueSegmentIfNew(seg: HlsSegment): void {
@@ -486,13 +482,23 @@ export class IntegratedHlsPlayer {
     if (this.pendingSegments.length === 0) return;
 
     const bufferedAhead = this.getBufferedAhead();
-    if (bufferedAhead > 22) return;
+    if (bufferedAhead > 14) return;
 
     const nextSeg = this.pendingSegments.shift()!;
     this.appendedSequences.add(nextSeg.sequence);
 
     this.appendChain = this.appendChain
-      .then(() => this.processAndAppendSegment(nextSeg, signal))
+      .then(async () => {
+        await this.processAndAppendSegment(nextSeg, signal);
+        if (
+          !signal.aborted &&
+          !this.destroyed &&
+          this.pendingSegments.length > 0 &&
+          this.getBufferedAhead() < 12
+        ) {
+          this.pumpQueue(signal);
+        }
+      })
       .catch((err) => {
         if (!signal.aborted && !this.destroyed) {
           this.clearTimers();
@@ -610,9 +616,13 @@ export class IntegratedHlsPlayer {
 
     if (!this.hasSeekedInitial && this.video.buffered.length > 0) {
       const start = this.video.buffered.start(0);
-      if (this.video.currentTime < start || Math.abs(this.video.currentTime - start) > 30) {
+      const end = this.video.buffered.end(this.video.buffered.length - 1);
+      if (this.pendingResumeTime !== null && this.pendingResumeTime >= start && this.pendingResumeTime <= end) {
+        this.video.currentTime = this.pendingResumeTime;
+      } else if (this.video.currentTime < start || Math.abs(this.video.currentTime - start) > 30) {
         this.video.currentTime = start + 0.05;
       }
+      this.pendingResumeTime = null;
       this.hasSeekedInitial = true;
       await this.tryPlay();
     }
@@ -647,62 +657,117 @@ export class IntegratedHlsPlayer {
     this.sourceBuffer = this.mediaSource.addSourceBuffer(chosen);
   }
 
-  private appendToBuffer(bytes: Uint8Array): Promise<void> {
+  private async appendToBuffer(bytes: Uint8Array, retried = false): Promise<void> {
     const sb = this.sourceBuffer;
     if (!sb || !this.mediaSource || this.mediaSource.readyState !== 'open') {
-      return Promise.resolve();
+      return;
     }
-    return new Promise((resolve, reject) => {
-      const runAppend = () => {
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const runAppend = () => {
+          if (!this.mediaSource || this.mediaSource.readyState !== 'open') {
+            resolve();
+            return;
+          }
+          const onUpdateEnd = () => {
+            sb.removeEventListener('error', onError);
+            resolve();
+          };
+          const onError = () => {
+            sb.removeEventListener('updateend', onUpdateEnd);
+            reject(new Error(`Error en SourceBuffer (${this.currentCodecString})`));
+          };
+          sb.addEventListener('updateend', onUpdateEnd, { once: true });
+          sb.addEventListener('error', onError, { once: true });
+          try {
+            const payload =
+              bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+                ? (bytes as Uint8Array<ArrayBuffer>)
+                : bytes.slice();
+            sb.appendBuffer(payload);
+          } catch (err) {
+            sb.removeEventListener('updateend', onUpdateEnd);
+            sb.removeEventListener('error', onError);
+            reject(err);
+          }
+        };
+
+        if (sb.updating) {
+          sb.addEventListener('updateend', runAppend, { once: true });
+        } else {
+          runAppend();
+        }
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isQuota =
+        (err instanceof DOMException && err.name === 'QuotaExceededError') ||
+        /quota|full/i.test(msg);
+      if (isQuota && !retried) {
+        await this.freeSpaceOnQuota();
+        await this.appendToBuffer(bytes, true);
+        return;
+      }
+      throw err;
+    }
+  }
+
+  private async removeRange(start: number, end: number): Promise<void> {
+    const sb = this.sourceBuffer;
+    if (!sb || !this.mediaSource || this.mediaSource.readyState !== 'open') return;
+    if (end <= start) return;
+
+    await new Promise<void>((resolve) => {
+      const exec = () => {
         if (!this.mediaSource || this.mediaSource.readyState !== 'open') {
           resolve();
           return;
         }
-        const onUpdateEnd = () => {
-          sb.removeEventListener('error', onError);
-          resolve();
-        };
-        const onError = () => {
-          sb.removeEventListener('updateend', onUpdateEnd);
-          reject(new Error(`Error en SourceBuffer (${this.currentCodecString})`));
-        };
-        sb.addEventListener('updateend', onUpdateEnd, { once: true });
-        sb.addEventListener('error', onError, { once: true });
+        sb.addEventListener('updateend', () => resolve(), { once: true });
         try {
-          const copy = new Uint8Array(bytes.byteLength);
-          copy.set(bytes);
-          sb.appendBuffer(copy.buffer);
-        } catch (err) {
-          sb.removeEventListener('updateend', onUpdateEnd);
-          sb.removeEventListener('error', onError);
-          reject(err);
+          sb.remove(start, end);
+        } catch {
+          resolve();
         }
       };
-
       if (sb.updating) {
-        sb.addEventListener('updateend', runAppend, { once: true });
+        sb.addEventListener('updateend', exec, { once: true });
       } else {
-        runAppend();
+        exec();
       }
     });
   }
 
-  private pruneOldBuffer(): Promise<void> {
-    const sb = this.sourceBuffer;
-    if (!sb || sb.updating || this.video.buffered.length === 0) return Promise.resolve();
+  private async freeSpaceOnQuota(): Promise<void> {
+    if (this.video.buffered.length === 0) return;
     const start = this.video.buffered.start(0);
-    const pruneTo = this.video.currentTime - 30;
-    if (pruneTo > start + 10) {
-      return new Promise((resolve) => {
-        sb.addEventListener('updateend', () => resolve(), { once: true });
-        try {
-          sb.remove(start, pruneTo);
-        } catch {
-          resolve();
-        }
-      });
+    const cur = this.video.currentTime;
+    if (cur - 2 > start) {
+      await this.removeRange(start, cur - 2);
     }
-    return Promise.resolve();
+    if (this.video.buffered.length > 0) {
+      const lastEnd = this.video.buffered.end(this.video.buffered.length - 1);
+      if (lastEnd > cur + 6) {
+        await this.removeRange(cur + 6, lastEnd);
+      }
+    }
+  }
+
+  private async pruneOldBuffer(): Promise<void> {
+    const sb = this.sourceBuffer;
+    if (!sb || sb.updating || this.video.buffered.length === 0) return;
+    const cur = this.video.currentTime;
+    const start = this.video.buffered.start(0);
+    const pruneTo = cur - 10;
+    if (pruneTo > start + 4) {
+      await this.removeRange(start, pruneTo);
+    } else if (this.video.buffered.length > 1) {
+      const firstEnd = this.video.buffered.end(0);
+      if (firstEnd < cur - 4) {
+        await this.removeRange(start, firstEnd);
+      }
+    }
   }
 
   private getBufferedAhead(): number {
@@ -720,6 +785,10 @@ export class IntegratedHlsPlayer {
 
   private updateBufferTelemetry(): void {
     if (this.video.buffered.length > 0) {
+      const start = this.video.buffered.start(0);
+      if (!this.video.paused && this.video.currentTime < start - 0.25) {
+        this.video.currentTime = start + 0.05;
+      }
       const end = this.video.buffered.end(this.video.buffered.length - 1);
       const atEdge = end - this.video.currentTime < 12;
       this.callbacks.onLiveState(this.isLiveStream, atEdge);
