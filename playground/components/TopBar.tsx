@@ -1,10 +1,11 @@
-import type { Component } from 'solid-js';
+import { Show, type Component } from 'solid-js';
 import type { AppView } from 'stream-wasm';
 import { MenuIcon, PlusIcon } from './Icons';
 import styles from '../styles/TopBar.module.css';
 
 interface TopBarProps {
   activeView: AppView;
+  hasEpg: boolean;
   onSelectView: (view: AppView) => void;
   onOpenImport: () => void;
   onToggleRail: () => void;
@@ -24,7 +25,7 @@ export const TopBar: Component<TopBarProps> = (props) => {
         >
           <MenuIcon size={18} />
         </button>
-        <span class={styles.brand}>Canalux</span>
+        <span class={styles.brand}>stream-wasm</span>
       </div>
 
       <nav class={styles.nav} aria-label="Navegación principal">
@@ -36,14 +37,16 @@ export const TopBar: Component<TopBarProps> = (props) => {
         >
           Reproductor
         </button>
-        <button
-          type="button"
-          class={`${styles.navBtn} ${props.activeView === 'epg' ? styles.navBtnActive : ''}`}
-          onClick={() => props.onSelectView('epg')}
-          aria-current={props.activeView === 'epg' ? 'page' : undefined}
-        >
-          Guía EPG
-        </button>
+        <Show when={props.hasEpg}>
+          <button
+            type="button"
+            class={`${styles.navBtn} ${props.activeView === 'epg' ? styles.navBtnActive : ''}`}
+            onClick={() => props.onSelectView('epg')}
+            aria-current={props.activeView === 'epg' ? 'page' : undefined}
+          >
+            Guía EPG
+          </button>
+        </Show>
         <button
           type="button"
           class={`${styles.navBtn} ${props.activeView === 'playlists' ? styles.navBtnActive : ''}`}

@@ -24,6 +24,7 @@ import styles from '../styles/VideoStage.module.css';
 interface VideoStageProps {
   channel: Channel | null;
   programmes: EpgProgramme[];
+  hasEpg: boolean;
   nowMs: number;
   onOpenEpg: () => void;
   onStepChannel: (delta: number) => void;
@@ -61,7 +62,7 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
     props.channel?.mediaType === 'radio' || Boolean(telemetry().isAudioOnly);
 
   const epg = () =>
-    props.channel
+    props.hasEpg && props.channel
       ? getChannelNowNext(props.programmes, props.channel, props.nowMs)
       : null;
 
@@ -372,10 +373,12 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
         </Show>
 
         <Show when={status() === 'error'}>
-          <div class={styles.centerOverlay} role="alert">
-            <span class={styles.statusMessage}>No se pudo reproducir la señal actual</span>
+          <div class={styles.centerOverlay} role="alert" data-testid="no-signal-overlay">
+            <span class={styles.statusMessage} data-testid="no-signal-message">
+              Sin señal
+            </span>
             <span class={styles.statusSub}>
-              {errorMsg() || 'El servidor de origen no responde o el flujo no es compatible.'}
+              {errorMsg() || 'No disponible por bloqueo CORS, GeoIP, error 404 o enlace caído.'}
             </span>
             <button type="button" class={styles.retryBtn} onClick={retryLoad}>
               <RefreshIcon size={15} />
@@ -476,7 +479,7 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
         </div>
       </div>
 
-      <Show when={props.channel}>
+      <Show when={props.hasEpg && props.channel}>
         {(ch) => (
           <div class={styles.epgStrip} data-testid="now-next-epg">
             <div class={styles.nowBlock}>

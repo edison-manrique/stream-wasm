@@ -20,27 +20,56 @@ async function fetchWithCorsFallback(
   url: string,
   signal: AbortSignal,
   preferProxy: boolean,
+  timeoutMs = 10000,
 ): Promise<{ response: Response; usedProxy: boolean }> {
-  if (url.startsWith('/') || url.startsWith('blob:')) {
-    const response = await fetch(url, { signal });
-    if (!response.ok) throw new Error(`HTTP ${response.status} al cargar el flujo`);
-    return { response, usedProxy: false };
-  }
+  const timeoutCtrl = new AbortController();
+  const timer = setTimeout(() => timeoutCtrl.abort(), timeoutMs);
+  const onParentAbort = () => timeoutCtrl.abort();
+  signal.addEventListener('abort', onParentAbort, { once: true });
 
-  if (!preferProxy) {
-    try {
-      const response = await fetch(url, { signal, mode: 'cors' });
-      if (response.ok) return { response, usedProxy: false };
-    } catch {
-      // Fall through to backend CORS proxy
+  try {
+    if (url.startsWith('/') || url.startsWith('blob:')) {
+      const response = await fetch(url, { signal: timeoutCtrl.signal });
+      if (!response.ok) {
+        throw new Error(`Señal no disponible (HTTP ${response.status})`);
+      }
+      return { response, usedProxy: false };
     }
-  }
 
-  const proxied = await fetch(toProxiedUrl(url), { signal });
-  if (!proxied.ok) {
-    throw new Error(`No se pudo acceder al stream (${proxied.status})`);
+    let lastStatus = 0;
+    if (!preferProxy) {
+      try {
+        const response = await fetch(url, { signal: timeoutCtrl.signal, mode: 'cors' });
+        if (response.ok) return { response, usedProxy: false };
+        lastStatus = response.status;
+      } catch {
+        // Fall through to backend CORS proxy
+      }
+    }
+
+    if (signal.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+
+    try {
+      const proxied = await fetch(toProxiedUrl(url), { signal: timeoutCtrl.signal });
+      if (proxied.ok) {
+        return { response: proxied, usedProxy: true };
+      }
+      lastStatus = proxied.status;
+    } catch {
+      // Static hosts without /api/proxy fall through cleanly
+    }
+
+    throw new Error(
+      lastStatus > 0
+        ? `Bloqueo CORS, GeoIP o HTTP ${lastStatus}`
+        : 'Bloqueo CORS, GeoIP o tiempo de espera agotado',
+    );
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', onParentAbort);
   }
-  return { response: proxied, usedProxy: true };
 }
 
 export class IntegratedHlsPlayer {
@@ -71,6 +100,7 @@ export class IntegratedHlsPlayer {
   private totalWasmPackets = 0;
   private totalWasmKeyframes = 0;
   private radioFallbackHandler: (() => void) | null = null;
+  private videoErrorHandler: (() => void) | null = null;
 
   constructor(video: HTMLVideoElement, callbacks: HlsPlayerCallbacks) {
     this.video = video;
@@ -118,6 +148,7 @@ export class IntegratedHlsPlayer {
 
     // Direct non-HLS video check
     if (cleanPath.endsWith('.mp4') || cleanPath.endsWith('.webm')) {
+      this.attachVideoErrorListener(signal, 'El flujo de video directo no responde.');
       this.video.src = streamUrl;
       this.callbacks.onLiveState(false, false);
       this.callbacks.onTelemetry({
@@ -156,6 +187,7 @@ export class IntegratedHlsPlayer {
           await this.loadDirectRadioStream(streamUrl, signal);
           return;
         }
+        this.attachVideoErrorListener(signal, 'La URL no devolvió una señal de video válida.');
         this.video.src = usedProxy ? toProxiedUrl(streamUrl) : streamUrl;
         await this.tryPlay();
         return;
@@ -180,7 +212,17 @@ export class IntegratedHlsPlayer {
         return;
       }
 
-      if (this.video.canPlayType('application/vnd.apple.mpegurl')) {
+      const msg = err instanceof Error ? err.message : 'Bloqueo CORS, GeoIP o señal caída';
+      const isStaticHost =
+        typeof window !== 'undefined' && window.location.hostname.endsWith('github.io');
+      const isHttpFailure = /HTTP\s+[45]\d\d/.test(msg);
+
+      if (
+        isStaticHost &&
+        !isHttpFailure &&
+        this.video.canPlayType('application/vnd.apple.mpegurl')
+      ) {
+        this.attachVideoErrorListener(signal, 'Bloqueo CORS, GeoIP o señal HLS inaccesible.');
         this.video.src = this.preferProxy ? toProxiedUrl(streamUrl) : streamUrl;
         this.callbacks.onTelemetry({
           engineMode: 'native',
@@ -196,9 +238,21 @@ export class IntegratedHlsPlayer {
         return;
       }
 
-      const msg = err instanceof Error ? err.message : 'Error al cargar la emisión HLS';
       this.callbacks.onStatus('error', msg);
     }
+  }
+
+  private attachVideoErrorListener(signal: AbortSignal, fallbackMessage: string): void {
+    if (this.videoErrorHandler) {
+      this.video.removeEventListener('error', this.videoErrorHandler);
+    }
+    const handler = () => {
+      if (signal.aborted || this.destroyed) return;
+      this.clearTimers();
+      this.callbacks.onStatus('error', fallbackMessage);
+    };
+    this.videoErrorHandler = handler;
+    this.video.addEventListener('error', handler);
   }
 
   private async loadDirectRadioStream(streamUrl: string, signal: AbortSignal): Promise<void> {
@@ -375,19 +429,26 @@ export class IntegratedHlsPlayer {
 
   private scheduleLivePoll(playlistUrl: string, targetDuration: number, signal: AbortSignal): void {
     const intervalMs = Math.max(2000, Math.min(6000, (targetDuration * 1000) / 2));
+    let consecutiveFailures = 0;
     this.pollTimer = window.setInterval(async () => {
       if (signal.aborted || this.destroyed) return;
       try {
         const { response } = await fetchWithCorsFallback(playlistUrl, signal, this.preferProxy);
         const text = await response.text();
         if (signal.aborted) return;
+        consecutiveFailures = 0;
         const manifest = parseHlsManifest(text, playlistUrl);
         for (const seg of manifest.segments) {
           this.enqueueSegmentIfNew(seg);
         }
         this.pumpQueue(signal);
-      } catch {
-        // Ignore transient poll errors
+      } catch (err) {
+        consecutiveFailures++;
+        if (consecutiveFailures >= 2 && !signal.aborted && !this.destroyed && this.video.buffered.length === 0) {
+          this.clearTimers();
+          const msg = err instanceof Error ? err.message : 'Señal interrumpida';
+          this.callbacks.onStatus('error', msg);
+        }
       }
     }, intervalMs);
   }
@@ -434,6 +495,7 @@ export class IntegratedHlsPlayer {
       .then(() => this.processAndAppendSegment(nextSeg, signal))
       .catch((err) => {
         if (!signal.aborted && !this.destroyed) {
+          this.clearTimers();
           const msg = err instanceof Error ? err.message : 'Error decodificando segmento';
           this.callbacks.onStatus('error', msg);
         }
@@ -667,19 +729,38 @@ export class IntegratedHlsPlayer {
   private async tryPlay(): Promise<void> {
     try {
       await this.video.play();
-      this.callbacks.onStatus('playing');
-    } catch {
-      if (!this.video.muted) {
-        this.video.muted = true;
-        try {
-          await this.video.play();
-          this.callbacks.onStatus('playing');
-          return;
-        } catch {
-          // Stay paused ready for user play click
-        }
+      if (!this.video.error) {
+        this.callbacks.onStatus('playing');
       }
-      this.callbacks.onStatus('paused');
+    } catch (err) {
+      if (this.video.error) {
+        return;
+      }
+      const errName = err instanceof DOMException ? err.name : '';
+      if (errName === 'NotAllowedError') {
+        if (!this.video.muted) {
+          this.video.muted = true;
+          try {
+            await this.video.play();
+            if (!this.video.error) {
+              this.callbacks.onStatus('playing');
+            }
+            return;
+          } catch {
+            // Stay paused ready for user play click
+          }
+        }
+        this.callbacks.onStatus('paused');
+        return;
+      }
+      if (errName === 'NotSupportedError') {
+        this.clearTimers();
+        this.callbacks.onStatus('error', 'Formato o señal no compatible o inaccesible.');
+        return;
+      }
+      if (!this.video.error) {
+        this.callbacks.onStatus('paused');
+      }
     }
   }
 
@@ -717,6 +798,10 @@ export class IntegratedHlsPlayer {
     if (this.radioFallbackHandler) {
       this.video.removeEventListener('error', this.radioFallbackHandler);
       this.radioFallbackHandler = null;
+    }
+    if (this.videoErrorHandler) {
+      this.video.removeEventListener('error', this.videoErrorHandler);
+      this.videoErrorHandler = null;
     }
     this.clearTimers();
     this.appendedSequences.clear();

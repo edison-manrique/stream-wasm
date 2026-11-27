@@ -155,9 +155,22 @@ export const PlaylistModal: Component<PlaylistModalProps> = (props) => {
       if (parsed.channels.length === 0) {
         throw new Error('La lista seleccionada no devolvió canales válidos.');
       }
+
+      let parsedEpg: EpgProgramme[] | undefined;
+      if (parsed.epgUrl) {
+        try {
+          const xmlText = await fetchTextWithProxyFallback(parsed.epgUrl);
+          const progs = parseXmltv(xmlText);
+          if (progs.length > 0) parsedEpg = progs;
+        } catch {
+          // Sin guía EPG disponible
+        }
+      }
+
       props.onImport({
         name: `iptv-org · ${preset.label}`,
         channels: parsed.channels,
+        epgProgrammes: parsedEpg,
         sourceUrl: preset.m3uUrl,
         epgUrl: parsed.epgUrl,
       });

@@ -59,7 +59,7 @@ app.get('/api/proxy', async (req, res) => {
     const upstream = await fetch(parsed.toString(), {
       signal: controller.signal,
       headers: {
-        'User-Agent': 'Canalux-IPTV/1.0',
+        'User-Agent': 'stream-wasm/1.0',
         Accept: '*/*',
       },
     });
@@ -118,7 +118,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Canalux server listening on http://0.0.0.0:${PORT}`);
+    console.log(`stream-wasm server listening on http://0.0.0.0:${PORT}`);
   });
 }
 

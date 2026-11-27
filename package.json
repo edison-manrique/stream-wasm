@@ -13,7 +13,7 @@
   },
   "scripts": {
     "dev": "npm run build:wasm && tsx server.ts",
-    "build:wasm": "mkdir -p public/wasm && asc assembly/index.ts -o public/wasm/hls-engine.wasm --optimize --noAssert --runtime stub",
+    "build:wasm": "mkdir -p public/wasm && asc assembly/index.ts --config asconfig.json --target release",
     "build": "npm run build:wasm && vite build",
     "start": "NODE_ENV=production tsx server.ts",
     "preview": "vite preview",

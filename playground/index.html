@@ -5,24 +5,73 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="referrer" content="no-referrer" />
     <meta name="author" content="Edison Manrique Chocce" />
-    <title>stream-wasm — Playground IPTV & Radio en vivo</title>
+    <meta name="theme-color" content="#090a0d" />
+    <meta name="robots" content="index, follow" />
+    <meta
+      name="keywords"
+      content="stream-wasm, WebAssembly, AssemblyScript, IPTV, HLS player, MPEG-TS, fMP4, MSE, Radio M3U, EPG XMLTV"
+    />
+    <title>stream-wasm — Reproductor IPTV, HLS y Radio WASM</title>
     <meta
       name="description"
-      content="Playground de stream-wasm: librería TypeScript y WebAssembly zero-alloc para reproducción de canales de video HLS y radio stream en vivo."
-    />
-    <meta property="og:title" content="stream-wasm — Playground IPTV & Radio en vivo" />
-    <meta
-      property="og:description"
-      content="Playground de stream-wasm: librería TypeScript y WebAssembly zero-alloc para reproducción de canales de video HLS y radio stream en vivo."
+      content="Reproduce listas IPTV M3U, señales HLS y radio en vivo con motor WebAssembly zero-alloc, soporte EPG XMLTV opcional y cero dependencias."
     />
     <meta property="og:type" content="website" />
+    <meta property="og:locale" content="es_PE" />
+    <meta property="og:site_name" content="stream-wasm" />
+    <meta property="og:title" content="stream-wasm — Reproductor IPTV, HLS y Radio WASM" />
+    <meta
+      property="og:description"
+      content="Reproduce listas IPTV M3U, señales HLS y radio en vivo con motor WebAssembly zero-alloc, soporte EPG XMLTV opcional y cero dependencias."
+    />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="stream-wasm — Reproductor IPTV, HLS y Radio WASM" />
+    <meta
+      name="twitter:description"
+      content="Reproduce listas IPTV M3U, señales HLS y radio en vivo con motor WebAssembly zero-alloc, soporte EPG XMLTV opcional y cero dependencias."
+    />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="apple-touch-icon" href="./favicon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "stream-wasm",
+        "applicationCategory": "MultimediaApplication",
+        "operatingSystem": "All",
+        "inLanguage": "es",
+        "description": "Librería TypeScript y WebAssembly (AssemblyScript zero-alloc) para demultiplexado MPEG-TS/AAC ADTS, remuxado fMP4/MSE y reproducción de streams de video y audio en vivo.",
+        "author": {
+          "@type": "Person",
+          "name": "Edison Manrique Chocce",
+          "email": "edison.manrique.chocce@gmail.com"
+        },
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        }
+      }
+    </script>
+    <script>
+      (function () {
+        var canonicalUrl = window.location.origin + window.location.pathname;
+        var link = document.createElement('link');
+        link.rel = 'canonical';
+        link.href = canonicalUrl;
+        document.head.appendChild(link);
+        var ogUrl = document.createElement('meta');
+        ogUrl.setAttribute('property', 'og:url');
+        ogUrl.content = canonicalUrl;
+        document.head.appendChild(ogUrl);
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

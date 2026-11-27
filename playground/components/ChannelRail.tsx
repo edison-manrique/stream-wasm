@@ -12,6 +12,7 @@ interface ChannelRailProps {
   activeChannelId: string;
   favorites: Set<string>;
   programmes: EpgProgramme[];
+  hasEpg: boolean;
   nowMs: number;
   isOpenMobile: boolean;
   onSelectChannel: (channel: Channel) => void;
@@ -133,7 +134,8 @@ export const ChannelRail: Component<ChannelRailProps> = (props) => {
             {(channel) => {
               const isActive = () => props.activeChannelId === channel.id;
               const isFav = () => props.favorites.has(channel.id);
-              const epg = () => getChannelNowNext(props.programmes, channel, props.nowMs);
+              const epg = () =>
+                props.hasEpg ? getChannelNowNext(props.programmes, channel, props.nowMs) : null;
 
               return (
                 <div class={`${styles.channelRow} ${isActive() ? styles.channelRowActive : ''}`}>
@@ -151,13 +153,13 @@ export const ChannelRail: Component<ChannelRailProps> = (props) => {
                       </div>
                       <span class={styles.epgMiniTitle}>
                         {channel.mediaType === 'radio' ? 'Radio · ' : ''}
-                        {epg().current?.title || channel.group}
+                        {epg()?.current?.title || (channel.mediaType === 'radio' ? 'Audio en vivo' : channel.group)}
                       </span>
-                      <Show when={epg().current}>
+                      <Show when={epg()?.current}>
                         <div class={styles.progressTrack} aria-hidden="true">
                           <div
                             class={styles.progressFill}
-                            style={{ width: `${epg().progressPercent}%` }}
+                            style={{ width: `${epg()!.progressPercent}%` }}
                           />
                         </div>
                       </Show>

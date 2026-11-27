@@ -1,0 +1,23 @@
+{
+  "targets": {
+    "release": {
+      "outFile": "public/wasm/hls-engine.wasm",
+      "textFile": "public/wasm/hls-engine.wat",
+      "optimizeLevel": 3,
+      "shrinkLevel": 1,
+      "converge": false,
+      "noAssert": true,
+      "runtime": "stub"
+    },
+    "debug": {
+      "outFile": "public/wasm/hls-engine.debug.wasm",
+      "textFile": "public/wasm/hls-engine.debug.wat",
+      "sourceMap": true,
+      "debug": true,
+      "runtime": "stub"
+    }
+  },
+  "options": {
+    "bindings": "raw"
+  }
+}

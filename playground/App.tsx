@@ -1,13 +1,18 @@
-import { Show, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
+import { Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 import {
-  generateLiveEpgForChannels,
   getChannelNowNext,
+  parseM3uPlaylist,
+  toProxiedUrl,
   type AppView,
   type Channel,
   type EpgProgramme,
   type PlaylistMeta,
 } from 'stream-wasm';
-import { DEFAULT_CHANNELS, DEFAULT_PLAYLIST_META } from './data/defaultPlaylist';
+import {
+  DEFAULT_CHANNELS,
+  DEFAULT_PE_M3U_URL,
+  DEFAULT_PLAYLIST_META,
+} from './data/defaultPlaylist';
 import { TopBar } from './components/TopBar';
 import { ChannelRail } from './components/ChannelRail';
 import { VideoStage } from './components/VideoStage';
@@ -21,9 +26,9 @@ interface StoredPlaylistBundle {
   epgProgrammes?: EpgProgramme[];
 }
 
-const STORAGE_FAVS = 'canalux_favorites_v1';
-const STORAGE_PLAYLISTS = 'canalux_playlists_v1';
-const STORAGE_ACTIVE_PL = 'canalux_active_playlist_v1';
+const STORAGE_FAVS = 'stream_wasm_favorites_v2';
+const STORAGE_PLAYLISTS = 'stream_wasm_playlists_v2';
+const STORAGE_ACTIVE_PL = 'stream_wasm_active_playlist_v2';
 
 function loadInitialFavorites(): Set<string> {
   try {
@@ -35,7 +40,7 @@ function loadInitialFavorites(): Set<string> {
   } catch {
     // Ignore corrupted storage
   }
-  return new Set(['ch_mux_showcase', 'ch_apple_fmp4']);
+  return new Set();
 }
 
 function loadSavedBundles(): StoredPlaylistBundle[] {
@@ -100,13 +105,68 @@ export default function App() {
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
     }, 15000);
-    onCleanup(() => clearInterval(timer));
+
+    const ctrl = new AbortController();
+    const hydrateDefaultPePlaylist = async () => {
+      try {
+        let m3uText = '';
+        try {
+          const direct = await fetch(DEFAULT_PE_M3U_URL, { mode: 'cors', signal: ctrl.signal });
+          if (direct.ok) m3uText = await direct.text();
+        } catch {
+          const proxied = await fetch(toProxiedUrl(DEFAULT_PE_M3U_URL), { signal: ctrl.signal });
+          if (proxied.ok) m3uText = await proxied.text();
+        }
+        if (!m3uText || ctrl.signal.aborted) return;
+
+        const parsed = parseM3uPlaylist(m3uText);
+        if (parsed.channels.length === 0) return;
+
+        const updatedMeta: PlaylistMeta = {
+          ...DEFAULT_PLAYLIST_META,
+          channelCount: parsed.channels.length,
+          epgUrl: parsed.epgUrl,
+          updatedAt: Date.now(),
+        };
+
+        setBundles((prev) =>
+          prev.map((b) =>
+            b.meta.id === DEFAULT_PLAYLIST_META.id
+              ? { meta: updatedMeta, channels: parsed.channels }
+              : b,
+          ),
+        );
+
+        if (activePlaylistId() === DEFAULT_PLAYLIST_META.id) {
+          setChannels(parsed.channels);
+          setActiveChannelId((cur) =>
+            parsed.channels.some((c) => c.id === cur) ? cur : parsed.channels[0]?.id || '',
+          );
+        }
+      } catch {
+        // Keep bootstrap pe.m3u channels if offline
+      }
+    };
+    void hydrateDefaultPePlaylist();
+
+    onCleanup(() => {
+      clearInterval(timer);
+      ctrl.abort();
+    });
   });
 
+  // Solo mostrar programas reales de XMLTV; si la lista no tiene EPG, queda vacío
   const programmes = createMemo<EpgProgramme[]>(() => {
     const custom = customEpg();
-    if (custom && custom.length > 0) return custom;
-    return generateLiveEpgForChannels(channels());
+    return custom && custom.length > 0 ? custom : [];
+  });
+
+  const hasEpg = createMemo<boolean>(() => programmes().length > 0);
+
+  createEffect(() => {
+    if (!hasEpg() && activeView() === 'epg') {
+      setActiveView('player');
+    }
   });
 
   const categories = createMemo<string[]>(() => {
@@ -140,6 +200,7 @@ export default function App() {
         return true;
       }
 
+      if (progs.length === 0) return false;
       const nowNext = getChannelNowNext(progs, ch, now);
       return Boolean(nowNext.current?.title.toLowerCase().includes(q));
     });
@@ -219,7 +280,7 @@ export default function App() {
     setBundles(nextBundles);
     setActivePlaylistId(newId);
     setChannels(res.channels);
-    setCustomEpg(res.epgProgrammes ?? null);
+    setCustomEpg(res.epgProgrammes && res.epgProgrammes.length > 0 ? res.epgProgrammes : null);
     setActiveChannelId(res.channels[0]?.id || '');
     setActiveCategory('Todos');
     setSearchQuery('');
@@ -232,7 +293,7 @@ export default function App() {
     if (!found) return;
     setActivePlaylistId(found.meta.id);
     setChannels(found.channels);
-    setCustomEpg(found.epgProgrammes ?? null);
+    setCustomEpg(found.epgProgrammes && found.epgProgrammes.length > 0 ? found.epgProgrammes : null);
     setActiveChannelId(found.channels[0]?.id || '');
     setActiveCategory('Todos');
     setSearchQuery('');
@@ -258,6 +319,7 @@ export default function App() {
     <div class={styles.shell}>
       <TopBar
         activeView={activeView()}
+        hasEpg={hasEpg()}
         onSelectView={(v) => {
           setActiveView(v);
           setRailOpenMobile(false);
@@ -285,6 +347,7 @@ export default function App() {
           activeChannelId={activeChannel()?.id || ''}
           favorites={favorites()}
           programmes={programmes()}
+          hasEpg={hasEpg()}
           nowMs={nowMs()}
           isOpenMobile={railOpenMobile()}
           onSelectChannel={selectChannel}
@@ -297,13 +360,14 @@ export default function App() {
           <VideoStage
             channel={activeChannel()}
             programmes={programmes()}
+            hasEpg={hasEpg()}
             nowMs={nowMs()}
             onOpenEpg={() => setActiveView('epg')}
             onStepChannel={stepChannel}
           />
         </Show>
 
-        <Show when={activeView() === 'epg'}>
+        <Show when={activeView() === 'epg' && hasEpg()}>
           <EpgGuide
             channels={filteredChannels().length > 0 ? filteredChannels() : channels()}
             programmes={programmes()}
