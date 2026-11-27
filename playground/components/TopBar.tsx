@@ -26,37 +26,27 @@ export const TopBar: Component<TopBarProps> = (props) => {
         >
           <MenuIcon size={18} />
         </button>
-        <span class={styles.brand}>stream-wasm</span>
-      </div>
-
-      <nav class={styles.nav} aria-label="Navegación principal">
         <button
           type="button"
-          class={`${styles.navBtn} ${props.activeView === 'player' ? styles.navBtnActive : ''}`}
+          class={styles.brand}
           onClick={() => props.onSelectView('player')}
-          aria-current={props.activeView === 'player' ? 'page' : undefined}
         >
-          Reproductor
+          stream-wasm
         </button>
-        <Show when={props.hasEpg}>
+      </div>
+
+      <Show when={props.hasEpg}>
+        <nav class={styles.nav} aria-label="Navegación principal">
           <button
             type="button"
             class={`${styles.navBtn} ${props.activeView === 'epg' ? styles.navBtnActive : ''}`}
-            onClick={() => props.onSelectView('epg')}
+            onClick={() => props.onSelectView(props.activeView === 'epg' ? 'player' : 'epg')}
             aria-current={props.activeView === 'epg' ? 'page' : undefined}
           >
             Guía EPG
           </button>
-        </Show>
-        <button
-          type="button"
-          class={`${styles.navBtn} ${props.activeView === 'playlists' ? styles.navBtnActive : ''}`}
-          onClick={() => props.onSelectView('playlists')}
-          aria-current={props.activeView === 'playlists' ? 'page' : undefined}
-        >
-          Listas M3U
-        </button>
-      </nav>
+        </nav>
+      </Show>
 
       <div class={styles.actionZone}>
         <PWAInstallButton />

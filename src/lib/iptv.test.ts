@@ -6,8 +6,10 @@ import { HlsWasmEngine } from './hlsWasm';
 import { parseHlsManifest, parseM3uPlaylist } from './m3uParser';
 import { getChannelNowNext, parseXmltv, parseXmltvTimestamp } from './epgParser';
 import {
+  addHiddenChannel,
   mergeFavoriteChannels,
   parseFavoritesImport,
+  removeHiddenChannelByUrl,
   reorderFavoriteChannels,
   serializeFavoritesM3u,
   toggleFavoriteChannel,
@@ -342,4 +344,42 @@ test('Favorites support cross-list persistence, reordering, M3U export, and JSON
   const merged = mergeFavoriteChannels(favs, importedFromJson);
   assert.equal(merged.length, 3);
   assert.equal(merged[2].name, 'Canal Tres');
+});
+
+test('Hidden channels never hide favorites, do not duplicate, and unhide when added to favorites', () => {
+  const chFav = {
+    id: 'fav1',
+    number: '001',
+    name: 'Fav Uno',
+    url: 'https://stream.example.com/fav.m3u8',
+    group: 'General',
+    mediaType: 'tv' as const,
+  };
+  const chDead = {
+    id: 'dead1',
+    number: '002',
+    name: 'Dead Channel',
+    url: 'https://stream.example.com/dead.m3u8',
+    group: 'Noticias',
+    mediaType: 'tv' as const,
+  };
+
+  const favs = [chFav];
+  // Failing a favorite must NOT add it to hidden
+  let hidden = addHiddenChannel([], chFav, favs);
+  assert.equal(hidden.length, 0);
+
+  // Failing a non-favorite adds it once to hidden
+  hidden = addHiddenChannel(hidden, chDead, favs);
+  assert.equal(hidden.length, 1);
+
+  // Re-failing an already hidden channel must not duplicate or fail
+  hidden = addHiddenChannel(hidden, chDead, favs);
+  assert.equal(hidden.length, 1);
+
+  // Adding a hidden channel to favorites removes it from hidden
+  const nextFavs = toggleFavoriteChannel(favs, chDead);
+  hidden = removeHiddenChannelByUrl(hidden, chDead.url);
+  assert.equal(nextFavs.length, 2);
+  assert.equal(hidden.length, 0);
 });

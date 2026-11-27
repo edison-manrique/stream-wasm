@@ -26,6 +26,7 @@ interface ChannelRailProps {
   activeChannelId: string;
   favoriteUrls: Set<string>;
   favoriteCount: number;
+  hiddenCount: number;
   favoriteNotice?: string;
   programmes: EpgProgramme[];
   hasEpg: boolean;
@@ -195,7 +196,7 @@ export const ChannelRail: Component<ChannelRailProps> = (props) => {
             </Show>
           </div>
 
-          <Show when={props.categoryGroups.length > 0}>
+          <Show when={props.categoryGroups.length > 0 || props.hiddenCount > 0}>
             <select
               class={`${styles.categorySelect} ${isGroupCategory() ? styles.categorySelectActive : ''}`}
               aria-label="Filtrar por categoría"
@@ -214,6 +215,7 @@ export const ChannelRail: Component<ChannelRailProps> = (props) => {
                   </option>
                 )}
               </For>
+              <option value="Ocultos">Ocultos ({props.hiddenCount})</option>
             </select>
           </Show>
         </div>
@@ -256,13 +258,21 @@ export const ChannelRail: Component<ChannelRailProps> = (props) => {
               ? props.filteredChannels.length === 1
                 ? '1 favorito'
                 : `${props.filteredChannels.length} favoritos`
-              : `${props.filteredChannels.length} de ${props.visibleTotalCount} canales`}
+              : props.activeCategory === 'Ocultos'
+                ? props.filteredChannels.length === 1
+                  ? '1 oculto'
+                  : `${props.filteredChannels.length} ocultos`
+                : `${props.filteredChannels.length} de ${props.visibleTotalCount} canales`}
           </span>
           <Show
             when={props.favoriteNotice}
             fallback={
               <span>
-                {canDragFavorites() ? 'Arrastra para reordenar' : props.activeCategory}
+                {canDragFavorites()
+                  ? 'Arrastra para reordenar'
+                  : props.activeCategory === 'Ocultos'
+                    ? 'Pulsa ★ para restaurar'
+                    : props.activeCategory}
               </span>
             }
           >
@@ -281,9 +291,16 @@ export const ChannelRail: Component<ChannelRailProps> = (props) => {
               <span>
                 {props.activeCategory === 'Favoritos' && !props.searchQuery.trim()
                   ? 'Aún no tienes canales guardados en favoritos.'
-                  : 'No hay canales disponibles para el filtro actual.'}
+                  : props.activeCategory === 'Ocultos' && !props.searchQuery.trim()
+                    ? 'No hay canales ocultos.'
+                    : 'No hay canales disponibles para el filtro actual.'}
               </span>
-              <Show when={props.activeCategory !== 'Favoritos' || props.searchQuery.trim().length > 0}>
+              <Show
+                when={
+                  (props.activeCategory !== 'Favoritos' && props.activeCategory !== 'Ocultos') ||
+                  props.searchQuery.trim().length > 0
+                }
+              >
                 <button
                   type="button"
                   class={styles.emptyResetBtn}

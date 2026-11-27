@@ -337,6 +337,16 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
     bumpControls();
   };
 
+  const handleSurfaceDblClick = (e: MouseEvent) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, input, select, a')) {
+      return;
+    }
+    e.preventDefault();
+    void toggleFullscreen();
+    bumpControls();
+  };
+
   return (
     <section
       class={`${styles.stage} ${fsActive() ? styles.fullscreenStage : ''}`}
@@ -358,6 +368,7 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
           }
         }}
         onTouchStart={bumpControls}
+        onDblClick={handleSurfaceDblClick}
         data-testid="video-shell"
       >
         <video

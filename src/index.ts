@@ -17,10 +17,12 @@ export {
 } from './lib/epgParser';
 
 export {
+  addHiddenChannel,
   normalizeFavoriteChannel,
   toggleFavoriteChannel,
   reorderFavoriteChannels,
   mergeFavoriteChannels,
+  removeHiddenChannelByUrl,
   serializeFavoritesM3u,
   parseFavoritesImport,
 } from './lib/favorites';

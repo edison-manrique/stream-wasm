@@ -119,3 +119,23 @@ export function parseFavoritesImport(rawText: string): Channel[] {
   const parsedM3u = parseM3uPlaylist(trimmed);
   return mergeFavoriteChannels([], parsedM3u.channels);
 }
+
+export function addHiddenChannel(
+  hiddenList: Channel[],
+  channel: Channel,
+  favoriteList: Channel[],
+): Channel[] {
+  const key = channel.url.trim();
+  if (!key) return hiddenList;
+  if (favoriteList.some((f) => f.url.trim() === key)) return hiddenList;
+  if (hiddenList.some((h) => h.url.trim() === key)) return hiddenList;
+  const normalized = normalizeFavoriteChannel(channel, hiddenList.length);
+  return normalized ? [...hiddenList, normalized] : hiddenList;
+}
+
+export function removeHiddenChannelByUrl(hiddenList: Channel[], url: string): Channel[] {
+  const key = url.trim();
+  if (!key) return hiddenList;
+  if (!hiddenList.some((h) => h.url.trim() === key)) return hiddenList;
+  return hiddenList.filter((h) => h.url.trim() !== key);
+}
