@@ -1,5 +1,5 @@
 {
-  "name": "Canalux",
+  "name": "stream-wasm",
   "description": "Reproductor IPTV minimalista en SolidJS con motor HLS en WebAssembly (AssemblyScript) y guía EPG en vivo.",
   "requestFramePermissions": [],
   "majorCapabilities": []

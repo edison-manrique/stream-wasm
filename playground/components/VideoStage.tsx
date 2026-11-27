@@ -10,7 +10,10 @@ import {
   type PlayerTelemetry,
 } from 'stream-wasm';
 import {
+  ChevronDownIcon,
+  ChevronUpIcon,
   FullscreenIcon,
+  MenuIcon,
   PauseIcon,
   PipIcon,
   PlayIcon,
@@ -26,6 +29,14 @@ interface VideoStageProps {
   programmes: EpgProgramme[];
   hasEpg: boolean;
   nowMs: number;
+  canStepChannels: boolean;
+  fullscreenTarget?: () => HTMLElement | undefined;
+  isFullscreen?: boolean;
+  fullscreenRailOpen?: boolean;
+  onToggleFullscreenRail?: () => void;
+  onCloseFullscreenRail?: () => void;
+  onChannelUnavailable?: (url: string) => void;
+  onChannelAvailable?: (url: string) => void;
   onOpenEpg: () => void;
   onStepChannel: (delta: number) => void;
 }
@@ -45,7 +56,7 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
   const [activeLevel, setActiveLevel] = createSignal(-1);
   const [isLive, setIsLive] = createSignal(true);
   const [atLiveEdge, setAtLiveEdge] = createSignal(true);
-  const [isFullscreen, setIsFullscreen] = createSignal(false);
+  const [localFullscreen, setLocalFullscreen] = createSignal(false);
   const [controlsPinned, setControlsPinned] = createSignal(true);
   const [radioLogoFailed, setRadioLogoFailed] = createSignal(false);
   const [telemetry, setTelemetry] = createSignal<PlayerTelemetry>({
@@ -58,6 +69,8 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
     wasmKeyframes: 0,
     isAudioOnly: false,
   });
+
+  const fsActive = () => props.isFullscreen ?? localFullscreen();
 
   const isRadioView = () =>
     props.channel?.mediaType === 'radio' || Boolean(telemetry().isAudioOnly);
@@ -76,7 +89,7 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
     setControlsPinned(true);
     if (hideTimer) clearTimeout(hideTimer);
     hideTimer = window.setTimeout(() => {
-      if (!isPaused() && !isRadioView() && status() !== 'error') {
+      if (!isPaused() && !isRadioView() && status() !== 'error' && !props.fullscreenRailOpen) {
         setControlsPinned(false);
       }
     }, 2500);
@@ -90,12 +103,16 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
       onStatus: (nextStatus, err) => {
         setStatus(nextStatus);
         setErrorMsg(err || '');
+        const curUrl = props.channel?.url;
         if (nextStatus === 'playing') {
           setIsPaused(false);
+          if (curUrl) props.onChannelAvailable?.(curUrl);
           bumpControls();
         } else if (nextStatus === 'paused') {
           setIsPaused(true);
           setControlsPinned(true);
+        } else if (nextStatus === 'error') {
+          if (curUrl) props.onChannelUnavailable?.(curUrl);
         }
       },
       onLevels: (lvls, activeIdx) => {
@@ -138,6 +155,9 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
         return;
       }
+      if (document.querySelector('[role="dialog"]')) {
+        return;
+      }
       if (e.code === 'Space' || e.key.toLowerCase() === 'k') {
         e.preventDefault();
         togglePlay();
@@ -147,18 +167,24 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
       } else if (e.key.toLowerCase() === 'f') {
         e.preventDefault();
         toggleFullscreen();
-      } else if (e.key === 'ArrowUp') {
+      } else if (e.key.toLowerCase() === 'c' && fsActive()) {
+        e.preventDefault();
+        props.onToggleFullscreenRail?.();
+        bumpControls();
+      } else if ((e.key === 'ArrowUp' || e.key === 'PageUp') && props.canStepChannels) {
         e.preventDefault();
         props.onStepChannel(-1);
-      } else if (e.key === 'ArrowDown') {
+        bumpControls();
+      } else if ((e.key === 'ArrowDown' || e.key === 'PageDown') && props.canStepChannels) {
         e.preventDefault();
         props.onStepChannel(1);
+        bumpControls();
       }
     };
 
     const onFullscreenChange = () => {
       const fs = Boolean(document.fullscreenElement);
-      setIsFullscreen(fs);
+      setLocalFullscreen(fs);
       if (fs) {
         bumpControls();
       }
@@ -241,6 +267,13 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
     }
   });
 
+  createEffect(() => {
+    const open = props.fullscreenRailOpen;
+    if (fsActive() && !open) {
+      bumpControls();
+    }
+  });
+
   const togglePlay = async () => {
     if (!videoRef) return;
     if (videoRef.paused) {
@@ -271,11 +304,12 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
   };
 
   const toggleFullscreen = async () => {
-    if (!shellRef) return;
+    const target = props.fullscreenTarget?.() || shellRef;
+    if (!target) return;
     if (document.fullscreenElement) {
       await document.exitFullscreen();
     } else {
-      await shellRef.requestFullscreen();
+      await target.requestFullscreen();
     }
   };
 
@@ -298,19 +332,29 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
     }
   };
 
+  const handleSurfaceClick = () => {
+    if (props.fullscreenRailOpen) {
+      props.onCloseFullscreenRail?.();
+    }
+    bumpControls();
+  };
+
   return (
-    <section class={styles.stage} aria-label="Reproductor de televisión y radio en vivo">
+    <section
+      class={`${styles.stage} ${fsActive() ? styles.fullscreenStage : ''}`}
+      aria-label="Reproductor de televisión y radio en vivo"
+    >
       <div
         ref={shellRef}
-        class={`${styles.videoShell} ${isFullscreen() ? styles.fullscreenShell : ''} ${
-          controlsPinned() || isPaused() || isRadioView() || status() === 'error'
+        class={`${styles.videoShell} ${fsActive() ? styles.fullscreenShell : ''} ${
+          controlsPinned() || isPaused() || isRadioView() || status() === 'error' || props.fullscreenRailOpen
             ? styles.controlsVisible
             : ''
         }`}
         onMouseMove={bumpControls}
         onMouseEnter={bumpControls}
         onMouseLeave={() => {
-          if (!isPaused() && !isRadioView() && status() !== 'error') {
+          if (!isPaused() && !isRadioView() && status() !== 'error' && !props.fullscreenRailOpen) {
             if (hideTimer) clearTimeout(hideTimer);
             setControlsPinned(false);
           }
@@ -322,13 +366,13 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
           ref={videoRef}
           class={isRadioView() ? styles.videoElementAudioOnly : styles.videoElement}
           playsinline
-          onClick={togglePlay}
+          onClick={handleSurfaceClick}
           data-testid="hls-video"
         />
 
         <Show when={isRadioView() && props.channel}>
           {(ch) => (
-            <div class={styles.radioStage} data-testid="radio-stage" onClick={togglePlay}>
+            <div class={styles.radioStage} data-testid="radio-stage" onClick={handleSurfaceClick}>
               <div class={styles.radioEmblem}>
                 <Show
                   when={ch().logo && !radioLogoFailed()}
@@ -460,6 +504,35 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
               />
             </div>
 
+            <Show when={props.canStepChannels}>
+              <button
+                type="button"
+                class={styles.ctrlBtn}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  props.onStepChannel(-1);
+                  bumpControls();
+                }}
+                aria-label="Canal anterior"
+                title="Canal anterior (↑)"
+              >
+                <ChevronUpIcon size={17} />
+              </button>
+              <button
+                type="button"
+                class={styles.ctrlBtn}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  props.onStepChannel(1);
+                  bumpControls();
+                }}
+                aria-label="Siguiente canal"
+                title="Siguiente canal (↓)"
+              >
+                <ChevronDownIcon size={17} />
+              </button>
+            </Show>
+
             <Show when={isLive() && !atLiveEdge()}>
               <button
                 type="button"
@@ -480,6 +553,24 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
               {telemetry().resolution} · {telemetry().engineMode === 'wasm-mse' ? 'WASM TS' : telemetry().engineMode === 'wasm-aac' ? 'WASM AAC' : telemetry().engineMode === 'radio-audio' ? 'RADIO' : telemetry().engineMode.toUpperCase()}
               {telemetry().bitrateKbps > 0 ? ` · ${telemetry().bitrateKbps} kbps` : ''}
             </span>
+
+            <Show when={fsActive() && props.onToggleFullscreenRail}>
+              <button
+                type="button"
+                class={`${styles.canalesBtn} ${props.fullscreenRailOpen ? styles.canalesBtnActive : ''}`}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  props.onToggleFullscreenRail?.();
+                  bumpControls();
+                }}
+                aria-label="Menú de canales"
+                aria-expanded={Boolean(props.fullscreenRailOpen)}
+                title="Menú de canales (C)"
+              >
+                <MenuIcon size={16} />
+                <span>Canales</span>
+              </button>
+            </Show>
 
             <Show when={levels().length > 0}>
               <select
@@ -531,7 +622,7 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
         </div>
       </div>
 
-      <Show when={props.hasEpg && props.channel}>
+      <Show when={!fsActive() && props.hasEpg && props.channel}>
         {(ch) => (
           <div class={styles.epgStrip} data-testid="now-next-epg">
             <div class={styles.nowBlock}>

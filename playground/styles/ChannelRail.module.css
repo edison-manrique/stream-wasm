@@ -19,6 +19,36 @@
   flex-shrink: 0;
 }
 
+.fsHeaderRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fsTitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+}
+
+.fsCloseBtn {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+.fsCloseBtn:hover {
+  color: var(--text-primary);
+  background-color: rgba(255, 255, 255, 0.14);
+}
+
 .searchWrap {
   position: relative;
   display: flex;
@@ -105,9 +135,25 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   font-size: 11px;
   color: var(--text-muted);
   padding: 2px 2px 0;
+}
+
+.restoreHiddenBtn {
+  font-size: 11px;
+  color: var(--text-secondary);
+  padding: 2px 6px;
+  border-radius: 4px;
+  background-color: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-hairline);
+  white-space: nowrap;
+}
+
+.restoreHiddenBtn:hover {
+  color: var(--text-primary);
+  background-color: var(--bg-hover);
 }
 
 .channelList {
@@ -295,4 +341,26 @@
   .railOpen {
     transform: translateX(0);
   }
+}
+
+.railFullscreen {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  height: 100%;
+  width: min(86vw, 336px);
+  z-index: 35;
+  background-color: rgba(12, 14, 20, 0.92);
+  backdrop-filter: blur(16px);
+  border-right: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 16px 0 40px rgba(0, 0, 0, 0.72);
+  transform: translateX(-100%);
+  pointer-events: none;
+  transition: transform 220ms var(--ease-out);
+}
+
+.railFullscreenOpen {
+  transform: translateX(0);
+  pointer-events: auto;
 }

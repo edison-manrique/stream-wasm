@@ -120,3 +120,15 @@ export const RadioIcon: Component<IconProps> = (props) => (
     <path d="M19.1 4.9C23 8.8 23 15.2 19.1 19.1" />
   </svg>
 );
+
+export const ChevronUpIcon: Component<IconProps> = (props) => (
+  <svg width={props.size ?? 16} height={props.size ?? 16} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class={props.class} aria-hidden="true">
+    <path d="m18 15-6-6-6 6" />
+  </svg>
+);
+
+export const ChevronDownIcon: Component<IconProps> = (props) => (
+  <svg width={props.size ?? 16} height={props.size ?? 16} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class={props.class} aria-hidden="true">
+    <path d="m6 9 6 6 6-6" />
+  </svg>
+);

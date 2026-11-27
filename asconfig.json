@@ -1,23 +1,27 @@
 {
+  "entries": ["assembly/index.ts"],
   "targets": {
     "release": {
       "outFile": "public/wasm/hls-engine.wasm",
       "textFile": "public/wasm/hls-engine.wat",
       "optimizeLevel": 3,
-      "shrinkLevel": 1,
-      "converge": false,
-      "noAssert": true,
-      "runtime": "stub"
+      "shrinkLevel": 0,
+      "converge": true,
+      "noAssert": true
     },
     "debug": {
       "outFile": "public/wasm/hls-engine.debug.wasm",
       "textFile": "public/wasm/hls-engine.debug.wat",
       "sourceMap": true,
-      "debug": true,
-      "runtime": "stub"
+      "debug": true
     }
   },
   "options": {
-    "bindings": "raw"
+    "bindings": "raw",
+    "enable": ["simd"],
+    "runtime": "stub",
+    "initialMemory": 792,
+    "maximumMemory": 792,
+    "exportRuntime": false
   }
 }

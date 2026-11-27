@@ -1,4 +1,4 @@
-import { For, Show, createSignal, type Component } from 'solid-js';
+import { For, Show, createEffect, createSignal, type Component } from 'solid-js';
 import { getChannelNowNext, type Channel, type EpgProgramme } from 'stream-wasm';
 import { CloseIcon, RadioIcon, SearchIcon, StarIcon } from './Icons';
 import styles from '../styles/ChannelRail.module.css';
@@ -15,10 +15,15 @@ interface ChannelRailProps {
   hasEpg: boolean;
   nowMs: number;
   isOpenMobile: boolean;
+  isFullscreen?: boolean;
+  isOpenFullscreen?: boolean;
+  hiddenUnavailableCount?: number;
   onSelectChannel: (channel: Channel) => void;
   onSelectCategory: (cat: string) => void;
   onSearchChange: (q: string) => void;
   onToggleFavorite: (channelId: string) => void;
+  onRestoreUnavailable?: () => void;
+  onCloseFullscreen?: () => void;
 }
 
 const ChannelLogo: Component<{ channel: Channel }> = (props) => {
@@ -57,12 +62,42 @@ const ChannelLogo: Component<{ channel: Channel }> = (props) => {
 };
 
 export const ChannelRail: Component<ChannelRailProps> = (props) => {
+  let listRef: HTMLDivElement | undefined;
+
+  createEffect(() => {
+    const activeId = props.activeChannelId;
+    if (!activeId || !listRef) return;
+    const activeEl = listRef.querySelector('[aria-current="true"]') as HTMLElement | null;
+    activeEl?.scrollIntoView({ block: 'nearest' });
+  });
+
   return (
     <aside
-      class={`${styles.rail} ${props.isOpenMobile ? styles.railOpen : ''}`}
+      class={`${styles.rail} ${props.isOpenMobile ? styles.railOpen : ''} ${
+        props.isFullscreen ? styles.railFullscreen : ''
+      } ${props.isFullscreen && props.isOpenFullscreen ? styles.railFullscreenOpen : ''}`}
       aria-label="Lista de canales IPTV"
+      aria-hidden={props.isFullscreen && !props.isOpenFullscreen ? true : undefined}
+      data-testid="channel-rail"
     >
       <div class={styles.controlsHeader}>
+        <Show when={props.isFullscreen}>
+          <div class={styles.fsHeaderRow}>
+            <span class={styles.fsTitle}>Canales</span>
+            <button
+              type="button"
+              class={styles.fsCloseBtn}
+              aria-label="Cerrar menú de canales"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                props.onCloseFullscreen?.();
+              }}
+            >
+              <CloseIcon size={15} />
+            </button>
+          </div>
+        </Show>
+
         <div class={styles.searchWrap}>
           <span class={styles.searchIcon}>
             <SearchIcon size={15} />
@@ -107,25 +142,42 @@ export const ChannelRail: Component<ChannelRailProps> = (props) => {
           <span class="tabular">
             {props.filteredChannels.length} de {props.channels.length} canales
           </span>
-          <span>{props.activeCategory}</span>
+          <Show
+            when={(props.hiddenUnavailableCount ?? 0) > 0 && props.onRestoreUnavailable}
+            fallback={<span>{props.activeCategory}</span>}
+          >
+            <button
+              type="button"
+              class={styles.restoreHiddenBtn}
+              onClick={() => props.onRestoreUnavailable?.()}
+              aria-label={`Mostrar ${props.hiddenUnavailableCount} canales ocultos sin señal`}
+            >
+              {props.hiddenUnavailableCount} ocultos · Mostrar
+            </button>
+          </Show>
         </div>
       </div>
 
-      <div class={styles.channelList} data-testid="channel-list">
+      <div ref={listRef} class={styles.channelList} data-testid="channel-list">
         <Show
           when={props.filteredChannels.length > 0}
           fallback={
             <div class={styles.emptyState}>
-              <span>No hay canales que coincidan con el filtro actual.</span>
+              <span>No hay canales disponibles para el filtro actual.</span>
               <button
                 type="button"
                 class={styles.emptyResetBtn}
                 onClick={() => {
                   props.onSearchChange('');
                   props.onSelectCategory('Todos');
+                  if ((props.hiddenUnavailableCount ?? 0) > 0) {
+                    props.onRestoreUnavailable?.();
+                  }
                 }}
               >
-                Ver todos los canales
+                {(props.hiddenUnavailableCount ?? 0) > 0
+                  ? 'Mostrar todos (incl. ocultos)'
+                  : 'Ver todos los canales'}
               </button>
             </div>
           }
