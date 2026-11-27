@@ -384,7 +384,12 @@ test('Hidden channels never hide favorites, do not duplicate, and unhide when ad
   assert.equal(hidden.length, 0);
 });
 
-import { inspectMp4Init, looksLikeMpegTs, resolveCmafCodecString } from './mp4Inspect';
+import {
+  formatStreamCodecLabel,
+  inspectMp4Init,
+  looksLikeMpegTs,
+  resolveCmafCodecString,
+} from './mp4Inspect';
 
 test('MP4 init inspector detects video-only vs muxed tracks and narrows CMAF codec strings', async () => {
   const wasmPath = path.resolve(process.cwd(), 'public/wasm/hls-engine.wasm');
@@ -424,6 +429,29 @@ test('MP4 init inspector detects video-only vs muxed tracks and narrows CMAF cod
   );
   assert.equal(looksLikeMpegTs(fullTs), true);
   assert.equal(looksLikeMpegTs(vOnlyResult.initSegment!), false);
+});
+
+test('formatStreamCodecLabel returns readable video and audio formats', () => {
+  assert.equal(
+    formatStreamCodecLabel('video/mp4; codecs="avc1.4D4028,mp4a.40.2"'),
+    'H.264 · AAC',
+  );
+  assert.equal(
+    formatStreamCodecLabel('video/mp4; codecs="hev1.1.6.L93.B0,ec-3"'),
+    'H.265 · E-AC-3',
+  );
+  assert.equal(
+    formatStreamCodecLabel('video/mp4; codecs="avc1.4D401E"'),
+    'H.264',
+  );
+  assert.equal(
+    formatStreamCodecLabel('audio/mp4; codecs="mp4a.40.2"'),
+    'AAC',
+  );
+  assert.equal(
+    formatStreamCodecLabel('av01.0.04M.08, opus'),
+    'AV1 · Opus',
+  );
 });
 
 test('WASM Engine suppresses video frames arriving before first SPS/PPS instead of emitting broken avcC', async () => {

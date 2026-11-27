@@ -6,7 +6,7 @@ import {
   type HlsSegment,
   type ParsedHlsManifest,
 } from './m3uParser';
-import { looksLikeMpegTs, resolveCmafCodecString } from './mp4Inspect';
+import { formatStreamCodecLabel, looksLikeMpegTs, resolveCmafCodecString } from './mp4Inspect';
 import type { ChannelMediaType, HlsQualityLevel, PlaybackStatus, PlayerTelemetry } from '../types/iptv';
 
 export interface HlsPlayerCallbacks {
@@ -136,6 +136,7 @@ export class IntegratedHlsPlayer {
   private appendedSequences = new Set<number>();
   private pendingSegments: HlsSegment[] = [];
   private lastInitUri: string | null = null;
+  private lastInitCodecString = '';
   private currentCodecString = '';
   private appendChain: Promise<void> = Promise.resolve();
   private aesKeyCache = new Map<string, CryptoKey>();
@@ -387,6 +388,7 @@ export class IntegratedHlsPlayer {
     this.appendedSequences.clear();
     this.pendingSegments = [];
     this.lastInitUri = null;
+    this.lastInitCodecString = '';
     this.currentCodecString = '';
     this.appendChain = Promise.resolve();
     this.hasSeekedInitial = false;
@@ -663,7 +665,8 @@ export class IntegratedHlsPlayer {
     this.totalWasmPackets = remuxed.stats.processedPackets;
     this.totalWasmKeyframes = remuxed.stats.keyframeCount;
 
-    await this.ensureSourceBuffer(remuxed.codecString, signal, gen);
+    const hasInitSegment = Boolean(remuxed.initSegment);
+    await this.ensureSourceBuffer(remuxed.codecString, signal, gen, hasInitSegment);
     if (remuxed.initSegment) {
       await this.appendToBuffer(remuxed.initSegment, signal, gen);
     }
@@ -675,11 +678,14 @@ export class IntegratedHlsPlayer {
         ? Math.round(level.bandwidth / 1000)
         : Math.round((tsBytes.byteLength * 8) / Math.max(0.5, segDuration) / 1000);
     const isAudioOnly = remuxed.stats.videoPid < 0 && remuxed.stats.audioPid >= 0;
+    const codecLabel = isAudioOnly
+      ? `AAC ${Math.max(8, Math.round(remuxed.stats.sampleRate / 1000))} kHz`
+      : formatStreamCodecLabel(remuxed.codecString, 'H.264 · AAC');
 
     if (!this.isStale(gen, signal)) {
       this.callbacks.onTelemetry({
         engineMode: 'wasm-mse',
-        videoCodec: isAudioOnly ? 'AAC (TS Audio)' : `H.264 (${remuxed.stats.avcCodecHex}) · AAC`,
+        videoCodec: codecLabel,
         resolution: isAudioOnly ? 'Solo audio' : `${remuxed.stats.width}×${remuxed.stats.height}`,
         bitrateKbps: estimatedBitrateKbps,
         bufferSeconds: this.getBufferedAhead(),
@@ -703,6 +709,10 @@ export class IntegratedHlsPlayer {
     const isRawAac = cleanSegUri.endsWith('.aac') || cleanSegUri.endsWith('.aacp');
 
     if (isCmaf) {
+      if (seg.discontinuity) {
+        this.lastInitUri = null;
+        this.lastInitCodecString = '';
+      }
       let initBytes: Uint8Array | null = null;
       const mapCacheKey = seg.mapByteRange
         ? `${seg.mapUri || ''}#${seg.mapByteRange.offset ?? 0}:${seg.mapByteRange.length}`
@@ -745,19 +755,38 @@ export class IntegratedHlsPlayer {
         await this.appendRemuxedTs(mediaBytes, seg.duration, signal, gen);
       } else {
         const level = this.activeLevelIndex >= 0 ? this.levels[this.activeLevelIndex] : undefined;
-        const codec = resolveCmafCodecString(initBytes, level?.codecs);
+        let codec: string;
+        if (initBytes) {
+          codec = resolveCmafCodecString(initBytes, level?.codecs);
+          this.lastInitCodecString = codec;
+        } else {
+          codec =
+            this.lastInitCodecString ||
+            this.currentCodecString ||
+            resolveCmafCodecString(null, level?.codecs);
+        }
 
-        await this.ensureSourceBuffer(codec, signal, gen);
+        await this.ensureSourceBuffer(codec, signal, gen, Boolean(initBytes));
         if (initBytes) {
           await this.appendToBuffer(initBytes, signal, gen);
         }
         await this.appendToBuffer(mediaBytes, signal, gen);
 
         if (!this.isStale(gen, signal)) {
+          const fallbackRes =
+            this.video.videoWidth > 0 && this.video.videoHeight > 0
+              ? `${this.video.videoWidth}×${this.video.videoHeight}`
+              : 'Auto';
+          const levelRes =
+            level?.width && level?.height
+              ? `${level.width}×${level.height}`
+              : level?.height
+                ? `${level.height}p`
+                : fallbackRes;
           this.callbacks.onTelemetry({
             engineMode: 'fmp4-mse',
-            videoCodec: level?.codecs || 'H.264 / AAC (CMAF)',
-            resolution: level?.height ? `${level.width ?? ''}x${level.height}` : 'Adaptativo',
+            videoCodec: formatStreamCodecLabel(this.currentCodecString || codec),
+            resolution: levelRes,
             bitrateKbps: level ? Math.round(level.bandwidth / 1000) : 0,
             bufferSeconds: this.getBufferedAhead(),
             wasmPackets: this.totalWasmPackets,
@@ -778,7 +807,7 @@ export class IntegratedHlsPlayer {
       const remuxed = engine.remuxAacSegment(aacBytes);
       if (!remuxed.hasOutput || !remuxed.mediaSegment) return;
 
-      await this.ensureSourceBuffer(remuxed.codecString, signal, gen);
+      await this.ensureSourceBuffer(remuxed.codecString, signal, gen, Boolean(remuxed.initSegment));
       if (remuxed.initSegment) {
         await this.appendToBuffer(remuxed.initSegment, signal, gen);
       }
@@ -851,12 +880,14 @@ export class IntegratedHlsPlayer {
     codecString: string,
     signal: AbortSignal,
     gen: number,
+    allowChangeType = false,
   ): Promise<void> {
     if (this.isStale(gen, signal) || this.video.error !== null) return;
     if (!this.mediaSource || this.mediaSource.readyState !== 'open') return;
 
     if (this.sourceBuffer) {
       if (
+        allowChangeType &&
         codecString &&
         codecString !== this.currentCodecString &&
         MediaSource.isTypeSupported(codecString) &&
@@ -1207,6 +1238,7 @@ export class IntegratedHlsPlayer {
     this.appendedSequences.clear();
     this.pendingSegments = [];
     this.lastInitUri = null;
+    this.lastInitCodecString = '';
     this.currentCodecString = '';
     this.appendChain = Promise.resolve();
     this.wasmEngine?.reset();

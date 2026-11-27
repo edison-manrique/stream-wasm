@@ -205,3 +205,54 @@ export function resolveCmafCodecString(
 
   return 'video/mp4; codecs="avc1.640028,mp4a.40.2"';
 }
+
+function mapSingleCodecToken(token: string): string {
+  const lower = token.trim().toLowerCase();
+  if (!lower) return '';
+  if (lower.startsWith('avc1') || lower.startsWith('avc3') || lower.includes('h264')) return 'H.264';
+  if (lower.startsWith('hev1') || lower.startsWith('hvc1') || lower.includes('hevc') || lower.includes('h265')) {
+    return 'H.265';
+  }
+  if (lower.startsWith('av01') || lower.includes('av1')) return 'AV1';
+  if (lower.startsWith('vp09') || lower.startsWith('vp9')) return 'VP9';
+  if (lower.startsWith('vp08') || lower.startsWith('vp8')) return 'VP8';
+  if (lower.startsWith('mp4a')) return 'AAC';
+  if (lower.startsWith('ec-3') || lower.startsWith('ec3')) return 'E-AC-3';
+  if (lower.startsWith('ac-3') || lower.startsWith('ac3')) return 'AC-3';
+  if (lower.startsWith('opus')) return 'Opus';
+  if (lower.startsWith('flac')) return 'FLAC';
+  if (lower.startsWith('mp3') || lower.startsWith('.mp3')) return 'MP3';
+  return token.trim().split('.')[0].toUpperCase();
+}
+
+export function formatStreamCodecLabel(codecInput?: string, fallback = 'H.264 · AAC'): string {
+  const raw = (codecInput || '').trim();
+  if (!raw) return fallback;
+
+  const match = raw.match(/codecs\s*=\s*"([^"]+)"/i) || raw.match(/codecs\s*=\s*([^\s;]+)/i);
+  const codecPart = match ? match[1] : raw;
+
+  const rawTokens = codecPart
+    .split(',')
+    .map((t) => t.trim())
+    .filter(Boolean);
+
+  if (rawTokens.length === 0) return fallback;
+
+  const videoNames: string[] = [];
+  const audioNames: string[] = [];
+
+  for (const tok of rawTokens) {
+    const label = mapSingleCodecToken(tok);
+    if (!label) continue;
+    if (isAudioCodecToken(tok) || label === 'MP3') {
+      if (!audioNames.includes(label)) audioNames.push(label);
+    } else {
+      if (!videoNames.includes(label)) videoNames.push(label);
+    }
+  }
+
+  const combined = [...videoNames, ...audioNames];
+  return combined.length > 0 ? combined.join(' · ') : fallback;
+}
+

@@ -13,7 +13,12 @@ export type {
   HlsKeyInfo,
 } from './lib/m3uParser';
 
-export { inspectMp4Init, resolveCmafCodecString, looksLikeMpegTs } from './lib/mp4Inspect';
+export {
+  inspectMp4Init,
+  resolveCmafCodecString,
+  formatStreamCodecLabel,
+  looksLikeMpegTs,
+} from './lib/mp4Inspect';
 export type { Mp4InitInfo } from './lib/mp4Inspect';
 
 export {

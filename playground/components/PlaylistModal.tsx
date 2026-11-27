@@ -323,11 +323,12 @@ export const PlaylistModal: Component<PlaylistModalProps> = (props) => {
           </Show>
 
           <Show when={tab() === 'file'}>
-            <div class={styles.fileRow}>
+            <div class={styles.fileRow} data-testid="file-upload-row">
               <label class={styles.fileInputWrap}>
                 <span class={styles.label}>Archivo de canales (.m3u / .m3u8)</span>
                 <input
                   type="file"
+                  class={styles.fileInput}
                   accept=".m3u,.m3u8,.txt"
                   onChange={(e) => handleFileChange(e, 'm3u')}
                 />
@@ -336,6 +337,7 @@ export const PlaylistModal: Component<PlaylistModalProps> = (props) => {
                 <span class={styles.label}>Archivo EPG XMLTV (.xml, opcional)</span>
                 <input
                   type="file"
+                  class={styles.fileInput}
                   accept=".xml,.xmltv"
                   onChange={(e) => handleFileChange(e, 'xml')}
                 />

@@ -60,7 +60,7 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
   const [radioLogoFailed, setRadioLogoFailed] = createSignal(false);
   const [telemetry, setTelemetry] = createSignal<PlayerTelemetry>({
     engineMode: 'wasm-mse',
-    videoCodec: 'H.264 / AAC',
+    videoCodec: 'H.264 · AAC',
     resolution: 'Auto',
     bitrateKbps: 0,
     bufferSeconds: 0,
@@ -146,12 +146,21 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
       setIsMuted(videoRef.muted || videoRef.volume === 0);
       setVolume(videoRef.volume);
     };
+    const onVideoDimensions = () => {
+      if (!videoRef || isRadioView()) return;
+      if (videoRef.videoWidth > 0 && videoRef.videoHeight > 0) {
+        const nextRes = `${videoRef.videoWidth}×${videoRef.videoHeight}`;
+        setTelemetry((prev) => (prev.resolution === nextRes ? prev : { ...prev, resolution: nextRes }));
+      }
+    };
 
     videoRef.addEventListener('play', onPlay);
     videoRef.addEventListener('pause', onPause);
     videoRef.addEventListener('waiting', onWaiting);
     videoRef.addEventListener('playing', onPlaying);
     videoRef.addEventListener('volumechange', onVolumeChange);
+    videoRef.addEventListener('loadedmetadata', onVideoDimensions);
+    videoRef.addEventListener('resize', onVideoDimensions);
 
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -185,11 +194,21 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
       }
     };
 
+    const unlockMobileOrientation = () => {
+      try {
+        (screen.orientation as ScreenOrientation & { unlock?: () => void })?.unlock?.();
+      } catch {
+        // Ignore unsupported orientation unlock
+      }
+    };
+
     const onFullscreenChange = () => {
       const fs = Boolean(document.fullscreenElement);
       setLocalFullscreen(fs);
       if (fs) {
         bumpControls();
+      } else {
+        unlockMobileOrientation();
       }
     };
 
@@ -257,6 +276,9 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
       videoRef?.removeEventListener('waiting', onWaiting);
       videoRef?.removeEventListener('playing', onPlaying);
       videoRef?.removeEventListener('volumechange', onVolumeChange);
+      videoRef?.removeEventListener('loadedmetadata', onVideoDimensions);
+      videoRef?.removeEventListener('resize', onVideoDimensions);
+      unlockMobileOrientation();
       player?.destroy();
     });
   });
@@ -266,6 +288,16 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
     if (ch && player) {
       setErrorMsg('');
       setRadioLogoFailed(false);
+      setTelemetry({
+        engineMode: ch.mediaType === 'radio' ? 'radio-audio' : 'wasm-mse',
+        videoCodec: ch.mediaType === 'radio' ? 'Audio' : 'H.264 · AAC',
+        resolution: ch.mediaType === 'radio' ? 'Solo audio' : 'Auto',
+        bitrateKbps: 0,
+        bufferSeconds: 0,
+        wasmPackets: 0,
+        wasmKeyframes: 0,
+        isAudioOnly: ch.mediaType === 'radio',
+      });
       player.load(ch.url, ch.mediaType);
     }
   });
@@ -306,13 +338,57 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
     setIsMuted(val === 0);
   };
 
+  const isMobileViewport = () => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.matchMedia('(pointer: coarse)').matches ||
+      Math.min(window.innerWidth, window.innerHeight) <= 900
+    );
+  };
+
+  const lockLandscapeIfMobile = async () => {
+    if (!isMobileViewport()) return;
+    const orientation = screen.orientation as ScreenOrientation & {
+      lock?: (mode: 'landscape' | 'portrait' | 'natural' | 'any') => Promise<void>;
+    };
+    try {
+      await orientation?.lock?.('landscape');
+    } catch {
+      // Ignore desktop/iOS restrictions on Screen Orientation lock
+    }
+  };
+
   const toggleFullscreen = async () => {
     const target = props.fullscreenTarget?.() || shellRef;
     if (!target) return;
     if (document.fullscreenElement) {
-      await document.exitFullscreen();
-    } else {
-      await target.requestFullscreen();
+      try {
+        await document.exitFullscreen();
+      } finally {
+        try {
+          (screen.orientation as ScreenOrientation & { unlock?: () => void })?.unlock?.();
+        } catch {
+          // Ignore unsupported unlock
+        }
+      }
+      return;
+    }
+
+    try {
+      if (typeof target.requestFullscreen === 'function') {
+        await target.requestFullscreen();
+        await lockLandscapeIfMobile();
+      } else {
+        const webkitVideo = videoRef as
+          | (HTMLVideoElement & { webkitEnterFullscreen?: () => void })
+          | undefined;
+        webkitVideo?.webkitEnterFullscreen?.();
+      }
+    } catch {
+      const webkitVideo = videoRef as
+        | (HTMLVideoElement & { webkitEnterFullscreen?: () => void })
+        | undefined;
+      webkitVideo?.webkitEnterFullscreen?.();
     }
   };
 
@@ -563,8 +639,8 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
           </div>
 
           <div class={styles.controlsRight}>
-            <span class={styles.telemetryText}>
-              {telemetry().resolution} · {telemetry().engineMode === 'wasm-mse' ? 'WASM TS' : telemetry().engineMode === 'wasm-aac' ? 'WASM AAC' : telemetry().engineMode === 'radio-audio' ? 'RADIO' : telemetry().engineMode.toUpperCase()}
+            <span class={styles.telemetryText} data-testid="telemetry-text">
+              {telemetry().resolution} · {telemetry().videoCodec}
               {telemetry().bitrateKbps > 0 ? ` · ${telemetry().bitrateKbps} kbps` : ''}
             </span>
 
@@ -627,7 +703,8 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
                   void toggleFullscreen();
                   bumpControls();
                 }}
-                aria-label="Pantalla completa"
+                aria-label={fsActive() ? 'Salir de pantalla completa' : 'Pantalla completa'}
+                title={fsActive() ? 'Salir de pantalla completa (F)' : 'Pantalla completa (F)'}
               >
                 <FullscreenIcon size={17} />
               </button>

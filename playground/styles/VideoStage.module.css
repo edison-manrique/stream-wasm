@@ -506,7 +506,86 @@
     border-top: 1px solid var(--border-hairline);
   }
 
+  .bottomControls {
+    padding: 28px 12px 10px;
+    gap: 8px;
+  }
+
+  .controlsLeft,
+  .controlsRight {
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .volumeSlider {
+    width: 54px;
+  }
+
+  .qualitySelect {
+    max-width: 148px;
+    padding: 0 8px;
+  }
+}
+
+@media (max-width: 620px) {
   .telemetryText {
     display: none;
   }
+
+  .volumeWrap {
+    gap: 4px;
+  }
+
+  .volumeSlider {
+    width: 44px;
+  }
 }
+
+@media (max-height: 540px) and (orientation: landscape) {
+  .topScrim {
+    padding: 10px 14px 24px;
+  }
+
+  .bottomControls {
+    padding: 24px 12px 10px;
+    gap: 8px;
+  }
+
+  .controlsLeft,
+  .controlsRight {
+    gap: 6px;
+  }
+
+  .ctrlBtn,
+  .canalesBtn {
+    height: 32px;
+  }
+
+  .ctrlBtn {
+    width: 32px;
+  }
+
+  .canalesBtn {
+    padding: 0 9px;
+    font-size: 12px;
+  }
+
+  .volumeSlider {
+    width: 46px;
+  }
+
+  .qualitySelect {
+    height: 32px;
+    max-width: 150px;
+    font-size: 11.5px;
+  }
+
+  .telemetryText {
+    display: inline-block;
+    font-size: 10.5px;
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
