@@ -500,14 +500,17 @@ export function buildMediaSegmentZeroAlloc(includeVideo: bool, includeAudio: boo
   pos = endBox(base, moofStart, pos);
   const moofSize = pos - moofStart;
 
+  const videoPayloadBytes = hasVideo ? DemuxState.videoMdatLen : 0;
+  const audioPayloadBytes = hasAudio ? DemuxState.audioMdatLen : 0;
+
   if (videoDataOffsetPatch >= 0) {
     patchU32(base, videoDataOffsetPatch, <u32>(moofSize + 8));
   }
   if (audioDataOffsetPatch >= 0) {
-    patchU32(base, audioDataOffsetPatch, <u32>(moofSize + 8 + DemuxState.videoMdatLen));
+    patchU32(base, audioDataOffsetPatch, <u32>(moofSize + 8 + videoPayloadBytes));
   }
 
-  const payloadBytes = (hasVideo ? DemuxState.videoMdatLen : 0) + (hasAudio ? DemuxState.audioMdatLen : 0);
+  const payloadBytes = videoPayloadBytes + audioPayloadBytes;
   if (pos + 8 + payloadBytes > <i32>MEDIA_OUT_CAP) {
     MuxState.mediaLen = 0;
     return;

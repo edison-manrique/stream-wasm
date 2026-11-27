@@ -386,6 +386,7 @@ test('Hidden channels never hide favorites, do not duplicate, and unhide when ad
 
 import {
   formatStreamCodecLabel,
+  inspectMp4FragmentBaseTimeSec,
   inspectMp4Init,
   looksLikeMpegTs,
   resolveCmafCodecString,
@@ -511,4 +512,72 @@ seg0.m4s`;
   assert.deepEqual(parsedMedia.segments[0].byteRange, { length: 1024, offset: 720 });
   assert.equal(parsedMedia.segments[0].key?.method, 'AES-128');
   assert.equal(parsedMedia.segments[0].key?.uri, 'https://keys.example.com/k.bin');
+});
+
+test('WASM Engine extracts 90kHz PTS from ID3v2.4 PRIV transportStreamTimestamp on raw ADTS AAC segments', async () => {
+  const wasmPath = path.resolve(process.cwd(), 'public/wasm/hls-engine.wasm');
+  const wasmBytes = fs.readFileSync(wasmPath);
+  const engine = await HlsWasmEngine.create(wasmBytes);
+
+  // Build ID3v2.4 PRIV frame: "com.apple.streaming.transportStreamTimestamp\0" (45 bytes) + 8-byte BE PTS (900000 = 10.0s)
+  const owner = Buffer.from('com.apple.streaming.transportStreamTimestamp\0', 'ascii');
+  assert.equal(owner.length, 45);
+  const tsBytes = new Uint8Array(8);
+  new DataView(tsBytes.buffer).setBigUint64(0, 900000n, false); // 10,000 ms
+
+  const framePayloadLen = owner.length + tsBytes.length; // 53
+  const privFrame = new Uint8Array(10 + framePayloadLen);
+  privFrame.set(Buffer.from('PRIV', 'ascii'), 0);
+  privFrame[7] = framePayloadLen & 0x7f;
+  privFrame.set(owner, 10);
+  privFrame.set(tsBytes, 10 + owner.length);
+
+  const adtsFrame = new Uint8Array([
+    0xFF, 0xF1, 0x4C, 0x80, 0x01, 0x9F, 0xFC,
+    0x21, 0x10, 0x04, 0x60, 0x8C,
+  ]);
+
+  const id3Size = privFrame.length; // 63
+  const segment = new Uint8Array(10 + id3Size + adtsFrame.length);
+  segment[0] = 0x49; // I
+  segment[1] = 0x44; // D
+  segment[2] = 0x33; // 3
+  segment[3] = 0x04; // v2.4
+  segment[9] = id3Size & 0x7f;
+  segment.set(privFrame, 10);
+  segment.set(adtsFrame, 10 + id3Size);
+
+  const result = engine.remuxAacSegment(segment);
+  assert.equal(result.hasOutput, true);
+  assert.equal(Math.round(result.stats.firstPtsMs), 10000);
+  assert.ok(result.stats.lastPtsMs > 10000);
+
+  const initInfo = inspectMp4Init(result.initSegment!);
+  assert.ok(initInfo?.audioTimescale && initInfo.audioTimescale > 0);
+  const fragTime = inspectMp4FragmentBaseTimeSec(result.mediaSegment!, initInfo!.audioTimescale!);
+  assert.ok(fragTime !== null && Math.abs(fragTime - 10) < 0.05);
+});
+
+test('WASM Engine rebuilds initSegment if audio appears in a subsequent TS segment', async () => {
+  const wasmPath = path.resolve(process.cwd(), 'public/wasm/hls-engine.wasm');
+  const wasmBytes = fs.readFileSync(wasmPath);
+  const engine = await HlsWasmEngine.create(wasmBytes);
+
+  const fullTs = buildSyntheticMpegTsSegment();
+  const videoOnlyTs = fullTs.subarray(0, 188 * 3);
+
+  const seg1 = engine.remuxTsSegment(videoOnlyTs);
+  assert.equal(seg1.hasOutput, true);
+  assert.ok(seg1.initSegment);
+  assert.equal(inspectMp4Init(seg1.initSegment!)?.hasAudio, false);
+
+  const seg2 = engine.remuxTsSegment(fullTs);
+  assert.equal(seg2.hasOutput, true);
+  assert.ok(seg2.initSegment, 'initSegment must be rebuilt when audio track first appears');
+  const updatedInfo = inspectMp4Init(seg2.initSegment!);
+  assert.equal(updatedInfo?.hasVideo, true);
+  assert.equal(updatedInfo?.hasAudio, true);
+  assert.equal(updatedInfo?.videoTimescale, 90000);
+  const vFragTime = inspectMp4FragmentBaseTimeSec(seg2.mediaSegment!, updatedInfo!.videoTimescale!);
+  assert.ok(vFragTime !== null && Math.abs(vFragTime - 1.0) < 0.05);
 });

@@ -3,6 +3,8 @@ export interface Mp4InitInfo {
   hasAudio: boolean;
   videoCodecs: string[];
   audioCodecs: string[];
+  videoTimescale?: number;
+  audioTimescale?: number;
   codecString: string;
 }
 
@@ -74,6 +76,8 @@ export function inspectMp4Init(bytes: Uint8Array): Mp4InitInfo | null {
 
   const videoCodecs: string[] = [];
   const audioCodecs: string[] = [];
+  let videoTimescale: number | undefined;
+  let audioTimescale: number | undefined;
 
   for (const moov of moovs) {
     const traks = findBoxes(bytes, moov.payloadStart, moov.end, 'trak');
@@ -84,6 +88,21 @@ export function inspectMp4Init(bytes: Uint8Array): Mp4InitInfo | null {
         const hdlrs = findBoxes(bytes, mdia.payloadStart, mdia.end, 'hdlr');
         if (hdlrs.length > 0 && hdlrs[0].payloadStart + 12 <= hdlrs[0].end) {
           handlerType = readFourCC(bytes, hdlrs[0].payloadStart + 8);
+        }
+        let mdhdTimescale = 0;
+        const mdhds = findBoxes(bytes, mdia.payloadStart, mdia.end, 'mdhd');
+        if (mdhds.length > 0 && mdhds[0].payloadStart + 16 <= mdhds[0].end) {
+          const mdhd = mdhds[0];
+          const ver = bytes[mdhd.payloadStart];
+          if (ver === 0 && mdhd.payloadStart + 16 <= mdhd.end) {
+            mdhdTimescale = readU32(bytes, mdhd.payloadStart + 12);
+          } else if (ver === 1 && mdhd.payloadStart + 24 <= mdhd.end) {
+            mdhdTimescale = readU32(bytes, mdhd.payloadStart + 20);
+          }
+        }
+        if (mdhdTimescale > 0) {
+          if (handlerType === 'vide' && !videoTimescale) videoTimescale = mdhdTimescale;
+          if (handlerType === 'soun' && !audioTimescale) audioTimescale = mdhdTimescale;
         }
         const minfs = findBoxes(bytes, mdia.payloadStart, mdia.end, 'minf');
         for (const minf of minfs) {
@@ -149,8 +168,35 @@ export function inspectMp4Init(bytes: Uint8Array): Mp4InitInfo | null {
     hasAudio,
     videoCodecs,
     audioCodecs,
+    videoTimescale,
+    audioTimescale,
     codecString: `${container}; codecs="${all.join(',')}"`,
   };
+}
+
+export function inspectMp4FragmentBaseTimeSec(bytes: Uint8Array, timescale: number): number | null {
+  if (timescale <= 0 || bytes.byteLength < 16) return null;
+  const moofs = findBoxes(bytes, 0, bytes.byteLength, 'moof');
+  if (moofs.length === 0) return null;
+
+  for (const moof of moofs) {
+    const trafs = findBoxes(bytes, moof.payloadStart, moof.end, 'traf');
+    for (const traf of trafs) {
+      const tfdts = findBoxes(bytes, traf.payloadStart, traf.end, 'tfdt');
+      for (const tfdt of tfdts) {
+        const version = bytes[tfdt.payloadStart];
+        if (version === 0 && tfdt.payloadStart + 8 <= tfdt.end) {
+          return readU32(bytes, tfdt.payloadStart + 4) / timescale;
+        }
+        if (version === 1 && tfdt.payloadStart + 12 <= tfdt.end) {
+          const hi = readU32(bytes, tfdt.payloadStart + 4);
+          const lo = readU32(bytes, tfdt.payloadStart + 8);
+          return (hi * 4294967296 + lo) / timescale;
+        }
+      }
+    }
+  }
+  return null;
 }
 
 function isAudioCodecToken(codec: string): boolean {

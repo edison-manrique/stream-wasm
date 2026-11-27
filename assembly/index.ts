@@ -1,6 +1,7 @@
 // Entry point modular de stream-wasm HLS / MPEG-TS / Audio Radio WASM Engine (Zero-Alloc Arena)
 
 import {
+  A_PTS_PTR,
   Arena,
   INIT_OUT_PTR,
   IN_BYTE_LENGTH,
@@ -11,6 +12,7 @@ import {
   OUT_AUDIO_PROFILE,
   OUT_AVC_CODEC,
   OUT_CHANNELS,
+  OUT_FIRST_PTS_MS,
   OUT_HAS_OUTPUT,
   OUT_HEIGHT,
   OUT_INIT_LEN,
@@ -26,6 +28,7 @@ import {
   SPECTRUM_OUT_PTR,
   TS_INPUT_PTR,
   TS_INPUT_SIZE,
+  V_DTS_PTR,
 } from './arena';
 import { SpsMetadata, crc32Ptr } from './bitstream';
 import { MuxState, buildInitSegmentZeroAlloc, buildMediaSegmentZeroAlloc } from './fmp4_mux';
@@ -74,8 +77,12 @@ function finalizeRemux(): i32 {
       MuxState.mediaLen = 0;
     }
   } else {
-    if (DemuxState.initDirty && (hasVideo || hasAudio)) {
-      buildInitSegmentZeroAlloc(MuxState.initHasVideo, MuxState.initHasAudio);
+    const nextHasVideo = MuxState.initHasVideo || hasVideo;
+    const nextHasAudio = MuxState.initHasAudio || hasAudio;
+    const trackAdded =
+      (nextHasVideo != MuxState.initHasVideo) || (nextHasAudio != MuxState.initHasAudio);
+    if ((DemuxState.initDirty || trackAdded) && (hasVideo || hasAudio)) {
+      buildInitSegmentZeroAlloc(nextHasVideo, nextHasAudio);
       initReady = true;
     }
     buildMediaSegmentZeroAlloc(MuxState.initHasVideo, MuxState.initHasAudio);
@@ -89,6 +96,12 @@ function finalizeRemux(): i32 {
 
   const outVideoPid: i32 = MuxState.initHasVideo ? DemuxState.videoPid : -1;
   const outAudioPid: i32 = MuxState.initHasAudio ? DemuxState.audioPid : -1;
+  let firstPts90k: u64 = DemuxState.lastPts90k;
+  if (hasVideo) {
+    firstPts90k = load<u64>(V_DTS_PTR);
+  } else if (hasAudio) {
+    firstPts90k = load<u64>(A_PTS_PTR);
+  }
 
   store<i32>(PARAM_OUT_PTR + OUT_HAS_OUTPUT, hasOutput);
   store<i32>(PARAM_OUT_PTR + OUT_INIT_LEN, initReady ? MuxState.initLen : 0);
@@ -104,6 +117,7 @@ function finalizeRemux(): i32 {
   store<i32>(PARAM_OUT_PTR + OUT_AVC_CODEC, avcCode);
   store<i32>(PARAM_OUT_PTR + OUT_AUDIO_PROFILE, DemuxState.audioProfile);
   store<f64>(PARAM_OUT_PTR + OUT_LAST_PTS_MS, <f64>DemuxState.lastPts90k / 90.0);
+  store<f64>(PARAM_OUT_PTR + OUT_FIRST_PTS_MS, <f64>firstPts90k / 90.0);
 
   return hasOutput;
 }

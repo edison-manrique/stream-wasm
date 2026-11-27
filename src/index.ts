@@ -15,6 +15,7 @@ export type {
 
 export {
   inspectMp4Init,
+  inspectMp4FragmentBaseTimeSec,
   resolveCmafCodecString,
   formatStreamCodecLabel,
   looksLikeMpegTs,

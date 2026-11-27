@@ -123,24 +123,24 @@ export const MEDIA_OUT_PTR: usize = INIT_OUT_PTR + INIT_OUT_CAP;
 // OFFSETS DE PARAM_IN & PARAM_OUT
 // ═══════════════════════════════════════════════════════════════════════════
 
-export const IN_BYTE_LENGTH: usize = 0;        // i32
-export const IN_MODE_FLAGS: usize = 4;         // i32 (0 = MPEG-TS, 1 = AAC ADTS)
-export const IN_SPECTRUM_BINS: usize = 8;      // i32
+export const IN_BYTE_LENGTH: usize = 0;        // i32: bytes válidos en TS_INPUT_PTR
+export const IN_MODE_FLAGS: usize = 4;         // i32: 0 = MPEG-TS, 1 = AAC ADTS
 
-export const OUT_HAS_OUTPUT: usize = 0;        // i32
-export const OUT_INIT_LEN: usize = 4;          // i32
-export const OUT_MEDIA_LEN: usize = 8;         // i32
-export const OUT_VIDEO_PID: usize = 12;        // i32
-export const OUT_AUDIO_PID: usize = 16;        // i32
-export const OUT_WIDTH: usize = 20;            // i32
-export const OUT_HEIGHT: usize = 24;           // i32
-export const OUT_SAMPLE_RATE: usize = 28;      // i32
-export const OUT_CHANNELS: usize = 32;         // i32
-export const OUT_PACKETS: usize = 36;          // i32
-export const OUT_KEYFRAMES: usize = 40;        // i32
-export const OUT_AVC_CODEC: usize = 44;        // i32
-export const OUT_AUDIO_PROFILE: usize = 48;    // i32
-export const OUT_LAST_PTS_MS: usize = 56;      // f64 (8B aligned)
+export const OUT_HAS_OUTPUT: usize = 0;        // i32: 1 si hay segmento fMP4 listo
+export const OUT_INIT_LEN: usize = 4;          // i32: bytes de ftyp+moov generados
+export const OUT_MEDIA_LEN: usize = 8;         // i32: bytes de moof+mdat generados
+export const OUT_VIDEO_PID: usize = 12;        // i32: PID de video o -1
+export const OUT_AUDIO_PID: usize = 16;        // i32: PID de audio o -1
+export const OUT_WIDTH: usize = 20;            // i32: ancho H.264 desde SPS
+export const OUT_HEIGHT: usize = 24;           // i32: alto H.264 desde SPS
+export const OUT_SAMPLE_RATE: usize = 28;      // i32: Hz de audio AAC
+export const OUT_CHANNELS: usize = 32;         // i32: canales de audio
+export const OUT_PACKETS: usize = 36;          // i32: paquetes TS procesados
+export const OUT_KEYFRAMES: usize = 40;        // i32: IDR frames en segmento
+export const OUT_AVC_CODEC: usize = 44;        // i32: (profile<<16)|(compat<<8)|level
+export const OUT_AUDIO_PROFILE: usize = 48;    // i32: AAC Audio Object Type
+export const OUT_LAST_PTS_MS: usize = 56;      // f64: último PTS en ms (8B aligned)
+export const OUT_FIRST_PTS_MS: usize = 64;     // f64: primer tfdt del segmento en ms (8B aligned)
 
 // ═══════════════════════════════════════════════════════════════════════════
 // UTILIDADES DE ALINEACIÓN Y ARENA BUMP (SCRATCH_WORK)

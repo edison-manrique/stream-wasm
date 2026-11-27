@@ -321,11 +321,11 @@ export function scanAdtsFrames(basePtr: usize, startPos: i32, endPos: i32, initi
       );
       const adtsHdrLen = protectionAbsent == 1 ? 7 : 9;
 
-      if (freqIdx > 12) {
+      if (freqIdx > 12 || frameLen <= adtsHdrLen) {
         pos++;
         continue;
       }
-      if (frameLen <= adtsHdrLen || pos + frameLen > endPos) break;
+      if (pos + frameLen > endPos) break;
 
       const sr = getSampleRateByIdx(freqIdx);
       const normChan = chanCfg > 0 ? chanCfg : 2;
@@ -543,25 +543,116 @@ export function demuxTsBuffer(byteLength: i32): void {
   if (DemuxState.audioPesLen > 0) flushAudioPes();
 }
 
-// Soporte directo para segmentos AAC ADTS crudos (radios HLS solo audio)
+// Compara payload con "com.apple.streaming.transportStreamTimestamp\0" (45 bytes)
+function matchesHlsTimestampOwner(ptr: usize): bool {
+  // Prefix rápido: "com.apple.streaming." + longitud exacta termina en \0
+  if (
+    load<u8>(ptr) != 0x63 || // 'c'
+    load<u8>(ptr + 1) != 0x6F || // 'o'
+    load<u8>(ptr + 2) != 0x6D || // 'm'
+    load<u8>(ptr + 3) != 0x2E || // '.'
+    load<u8>(ptr + 44) != 0x00 // '\0'
+  ) {
+    return false;
+  }
+  // Comparar "transportStreamTimestamp" en offsets [20..43]
+  return (
+    load<u8>(ptr + 20) == 0x74 && // 't'
+    load<u8>(ptr + 29) == 0x53 && // 'S'
+    load<u8>(ptr + 35) == 0x54 && // 'T'
+    load<u8>(ptr + 40) == 0x74 && // 't'
+    load<u8>(ptr + 43) == 0x70    // 'p'
+  );
+}
+
+@inline
+function readU32BE(ptr: usize): i32 {
+  return (
+    ((<i32>load<u8>(ptr)) << 24) |
+    ((<i32>load<u8>(ptr + 1)) << 16) |
+    ((<i32>load<u8>(ptr + 2)) << 8) |
+    <i32>load<u8>(ptr + 3)
+  );
+}
+
+@inline
+function readSyncSafeU32(ptr: usize): i32 {
+  return (
+    ((<i32>(load<u8>(ptr) & 0x7F)) << 21) |
+    ((<i32>(load<u8>(ptr + 1) & 0x7F)) << 14) |
+    ((<i32>(load<u8>(ptr + 2) & 0x7F)) << 7) |
+    <i32>(load<u8>(ptr + 3) & 0x7F)
+  );
+}
+
+@inline
+function readU64BE(ptr: usize): u64 {
+  let val: u64 = 0;
+  for (let b = 0; b < 8; b++) {
+    val = (val << 8) | <u64>load<u8>(ptr + <usize>b);
+  }
+  return val;
+}
+
+// Soporte directo para segmentos AAC ADTS crudos (radios HLS y pistas EXT-X-MEDIA AUDIO)
 export function demuxRawAacBuffer(byteLength: i32): void {
   DemuxState.beginSegment();
   DemuxState.videoPid = -1;
   DemuxState.audioPid = 0x0101;
-  // Saltar cabecera ID3v2 si está presente (estándar en radios HLS)
+
   let start = 0;
+  let initialPts90k: u64 = DemuxState.expectedAudioPts90k;
+
+  // Saltar cabecera ID3v2 y extraer PTS 90kHz RFC 8216 (PRIV transportStreamTimestamp) si existe
   if (
     byteLength >= 10 &&
-    load<u8>(TS_INPUT_PTR) == 0x49 &&
-    load<u8>(TS_INPUT_PTR + 1) == 0x44 &&
-    load<u8>(TS_INPUT_PTR + 2) == 0x33
+    load<u8>(TS_INPUT_PTR) == 0x49 && // 'I'
+    load<u8>(TS_INPUT_PTR + 1) == 0x44 && // 'D'
+    load<u8>(TS_INPUT_PTR + 2) == 0x33 // '3'
   ) {
-    const id3Size =
-      ((<i32>(load<u8>(TS_INPUT_PTR + 6) & 0x7F)) << 21) |
-      ((<i32>(load<u8>(TS_INPUT_PTR + 7) & 0x7F)) << 14) |
-      ((<i32>(load<u8>(TS_INPUT_PTR + 8) & 0x7F)) << 7) |
-      <i32>(load<u8>(TS_INPUT_PTR + 9) & 0x7F);
-    start = min(byteLength, 10 + id3Size);
+    const verMajor = load<u8>(TS_INPUT_PTR + 3);
+    const id3Flags = load<u8>(TS_INPUT_PTR + 5);
+    const id3Size = readSyncSafeU32(TS_INPUT_PTR + 6);
+    const tagEnd = min(byteLength, 10 + id3Size);
+    start = tagEnd;
+
+    let pos = 10;
+    // Saltar extended header si bit 6 activo
+    if ((id3Flags & 0x40) != 0 && pos + 4 <= tagEnd) {
+      const extSize = verMajor >= 4 ? readSyncSafeU32(TS_INPUT_PTR + <usize>pos) : readU32BE(TS_INPUT_PTR + <usize>pos);
+      pos += max(4, extSize);
+    }
+
+    while (pos + 10 <= tagEnd) {
+      const f0 = load<u8>(TS_INPUT_PTR + <usize>pos);
+      if (f0 == 0) break; // padding ID3
+      const frameId0 = f0;
+      const frameId1 = load<u8>(TS_INPUT_PTR + <usize>(pos + 1));
+      const frameId2 = load<u8>(TS_INPUT_PTR + <usize>(pos + 2));
+      const frameId3 = load<u8>(TS_INPUT_PTR + <usize>(pos + 3));
+      const frameSize =
+        verMajor >= 4
+          ? readSyncSafeU32(TS_INPUT_PTR + <usize>(pos + 4))
+          : readU32BE(TS_INPUT_PTR + <usize>(pos + 4));
+      if (frameSize <= 0 || pos + 10 + frameSize > tagEnd) break;
+
+      // PRIV frame ('P','R','I','V') con 45B owner + 8B big-endian timestamp
+      if (
+        frameId0 == 0x50 &&
+        frameId1 == 0x52 &&
+        frameId2 == 0x49 &&
+        frameId3 == 0x56 &&
+        frameSize >= 53
+      ) {
+        const dataPtr = TS_INPUT_PTR + <usize>(pos + 10);
+        if (matchesHlsTimestampOwner(dataPtr)) {
+          initialPts90k = readU64BE(dataPtr + 45) & <u64>0x1FFFFFFFF;
+          break;
+        }
+      }
+      pos += 10 + frameSize;
+    }
   }
-  scanAdtsFrames(TS_INPUT_PTR, start, byteLength, DemuxState.expectedAudioPts90k);
+
+  scanAdtsFrames(TS_INPUT_PTR, start, byteLength, initialPts90k);
 }

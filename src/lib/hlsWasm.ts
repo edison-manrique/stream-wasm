@@ -17,6 +17,7 @@ const OUT_KEYFRAMES = 40;
 const OUT_AVC_CODEC = 44;
 const OUT_AUDIO_PROFILE = 48;
 const OUT_LAST_PTS_MS = 56;
+const OUT_FIRST_PTS_MS = 64;
 
 export interface WasmRemuxStats {
   videoPid: number;
@@ -27,6 +28,7 @@ export interface WasmRemuxStats {
   channels: number;
   processedPackets: number;
   keyframeCount: number;
+  firstPtsMs: number;
   lastPtsMs: number;
   avcCodecHex: string;
   audioProfile: number;
@@ -70,6 +72,26 @@ function getDefaultWasmUrl(): string {
   return `${base.endsWith('/') ? base : `${base}/`}wasm/hls-engine.wasm`;
 }
 
+function resolveRemuxCodecString(
+  hasVideo: boolean,
+  hasAudio: boolean,
+  avcHex: string,
+  audioProfile: number,
+): string {
+  const codecs: string[] = [];
+  if (hasVideo) {
+    codecs.push(`avc1.${avcHex}`);
+  }
+  if (hasAudio) {
+    codecs.push(`mp4a.40.${audioProfile > 0 ? audioProfile : 2}`);
+  }
+  if (codecs.length === 0) {
+    return 'video/mp4; codecs="avc1.42E01E,mp4a.40.2"';
+  }
+  const container = hasVideo || !hasAudio ? 'video/mp4' : 'audio/mp4';
+  return `${container}; codecs="${codecs.join(',')}"`;
+}
+
 const moduleCache = new Map<string, Promise<WebAssembly.Module>>();
 
 async function compileWasmFromUrl(url: string): Promise<WebAssembly.Module> {
@@ -100,13 +122,14 @@ async function compileWasmFromUrl(url: string): Promise<WebAssembly.Module> {
 }
 
 export class HlsWasmEngine {
-  private exports: HlsWasmExports;
-  private paramInPtr: number;
-  private paramOutPtr: number;
-  private inputPtr: number;
-  private maxInputSize: number;
-  private spectrumOutPtr: number;
-  private initPtr: number;
+  private readonly exports: HlsWasmExports;
+  private readonly paramInPtr: number;
+  private readonly paramOutPtr: number;
+  private readonly inputPtr: number;
+  private readonly maxInputSize: number;
+  private readonly spectrumOutPtr: number;
+  private readonly initPtr: number;
+  private readonly mediaPtr: number;
 
   private cachedBuffer: ArrayBufferLike | null = null;
   private memU8!: Uint8Array;
@@ -120,6 +143,7 @@ export class HlsWasmEngine {
     this.maxInputSize = this.exports.getMaxInputSize();
     this.spectrumOutPtr = this.exports.getSpectrumOutPtr();
     this.initPtr = this.exports.getInitSegmentPtr();
+    this.mediaPtr = this.exports.getMediaSegmentPtr();
     this.refreshViews();
   }
 
@@ -129,6 +153,12 @@ export class HlsWasmEngine {
       this.cachedBuffer = buf;
       this.memU8 = new Uint8Array(buf);
       this.memView = new DataView(buf);
+    }
+  }
+
+  private validateInputLength(byteLength: number): void {
+    if (byteLength > this.maxInputSize) {
+      throw new Error(`Segmento excede capacidad estática del Arena WASM (${this.maxInputSize} B)`);
     }
   }
 
@@ -170,9 +200,7 @@ export class HlsWasmEngine {
   }
 
   crc32(data: Uint8Array): number {
-    if (data.byteLength > this.maxInputSize) {
-      throw new Error(`Buffer excede capacidad estática del Arena (${this.maxInputSize} B)`);
-    }
+    this.validateInputLength(data.byteLength);
     this.refreshViews();
     this.memU8.set(data, this.inputPtr);
     return this.exports.crc32(this.inputPtr, data.byteLength) >>> 0;
@@ -205,9 +233,7 @@ export class HlsWasmEngine {
   }
 
   private remuxWithMode(bytes: Uint8Array, mode: 0 | 1): WasmRemuxResult {
-    if (bytes.byteLength > this.maxInputSize) {
-      throw new Error(`Segmento excede capacidad del Arena WASM (${this.maxInputSize} B)`);
-    }
+    this.validateInputLength(bytes.byteLength);
 
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     this.refreshViews();
@@ -225,65 +251,53 @@ export class HlsWasmEngine {
     this.refreshViews();
     const view = this.memView;
     const mem = this.memU8;
+    const base = this.paramOutPtr;
 
-    const hasOutput = view.getInt32(this.paramOutPtr + OUT_HAS_OUTPUT, true) === 1 && produced === 1;
-    const initLen = view.getInt32(this.paramOutPtr + OUT_INIT_LEN, true);
-    const mediaLen = view.getInt32(this.paramOutPtr + OUT_MEDIA_LEN, true);
-
-    const mediaPtr = this.exports.getMediaSegmentPtr();
+    const hasOutput = view.getInt32(base + OUT_HAS_OUTPUT, true) === 1 && produced === 1;
+    const initLen = view.getInt32(base + OUT_INIT_LEN, true);
+    const mediaLen = view.getInt32(base + OUT_MEDIA_LEN, true);
 
     const initSegment = initLen > 0 ? mem.slice(this.initPtr, this.initPtr + initLen) : null;
-    const mediaSegment = hasOutput && mediaLen > 0 ? mem.slice(mediaPtr, mediaPtr + mediaLen) : null;
+    const mediaSegment = hasOutput && mediaLen > 0 ? mem.slice(this.mediaPtr, this.mediaPtr + mediaLen) : null;
 
-    const videoPid = view.getInt32(this.paramOutPtr + OUT_VIDEO_PID, true);
-    const audioPid = view.getInt32(this.paramOutPtr + OUT_AUDIO_PID, true);
-    const width = view.getInt32(this.paramOutPtr + OUT_WIDTH, true);
-    const height = view.getInt32(this.paramOutPtr + OUT_HEIGHT, true);
-    const sampleRate = view.getInt32(this.paramOutPtr + OUT_SAMPLE_RATE, true);
-    const channels = view.getInt32(this.paramOutPtr + OUT_CHANNELS, true);
-    const processedPackets = view.getInt32(this.paramOutPtr + OUT_PACKETS, true);
-    const keyframeCount = view.getInt32(this.paramOutPtr + OUT_KEYFRAMES, true);
-    const avcCode = view.getInt32(this.paramOutPtr + OUT_AVC_CODEC, true) >>> 0;
-    const audioProfile = view.getInt32(this.paramOutPtr + OUT_AUDIO_PROFILE, true);
-    const lastPtsMs = view.getFloat64(this.paramOutPtr + OUT_LAST_PTS_MS, true);
+    const videoPid = view.getInt32(base + OUT_VIDEO_PID, true);
+    const audioPid = view.getInt32(base + OUT_AUDIO_PID, true);
+    const width = view.getInt32(base + OUT_WIDTH, true);
+    const height = view.getInt32(base + OUT_HEIGHT, true);
+    const sampleRate = view.getInt32(base + OUT_SAMPLE_RATE, true);
+    const channels = view.getInt32(base + OUT_CHANNELS, true);
+    const processedPackets = view.getInt32(base + OUT_PACKETS, true);
+    const keyframeCount = view.getInt32(base + OUT_KEYFRAMES, true);
+    const avcCode = view.getInt32(base + OUT_AVC_CODEC, true) >>> 0;
+    const audioProfile = view.getInt32(base + OUT_AUDIO_PROFILE, true);
+    const lastPtsMs = view.getFloat64(base + OUT_LAST_PTS_MS, true);
+    const firstPtsMs = view.getFloat64(base + OUT_FIRST_PTS_MS, true);
 
     const avcHex = (avcCode > 0 ? avcCode : 0x42e01e).toString(16).padStart(6, '0').toUpperCase();
-    const codecs: string[] = [];
     const hasVideoTrack = videoPid >= 0 && width > 0;
     const hasAudioTrack = audioPid >= 0;
-    if (hasVideoTrack) {
-      codecs.push(`avc1.${avcHex}`);
-    }
-    if (hasAudioTrack) {
-      codecs.push(`mp4a.40.${audioProfile > 0 ? audioProfile : 2}`);
-    }
-    const container = hasVideoTrack || !hasAudioTrack ? 'video/mp4' : 'audio/mp4';
-    const codecString =
-      codecs.length > 0
-        ? `${container}; codecs="${codecs.join(',')}"`
-        : 'video/mp4; codecs="avc1.42E01E,mp4a.40.2"';
-
-    const stats: WasmRemuxStats = {
-      videoPid,
-      audioPid,
-      width,
-      height,
-      sampleRate,
-      channels,
-      processedPackets,
-      keyframeCount,
-      lastPtsMs,
-      avcCodecHex: avcHex,
-      audioProfile,
-      throughputKbps: this.computeThroughputKbps(bytes.byteLength, elapsedMs),
-    };
+    const codecString = resolveRemuxCodecString(hasVideoTrack, hasAudioTrack, avcHex, audioProfile);
 
     return {
       hasOutput: hasOutput && mediaSegment !== null,
       initSegment,
       mediaSegment,
       codecString,
-      stats,
+      stats: {
+        videoPid,
+        audioPid,
+        width,
+        height,
+        sampleRate,
+        channels,
+        processedPackets,
+        keyframeCount,
+        firstPtsMs,
+        lastPtsMs,
+        avcCodecHex: avcHex,
+        audioProfile,
+        throughputKbps: this.computeThroughputKbps(bytes.byteLength, elapsedMs),
+      },
     };
   }
 }
