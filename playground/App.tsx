@@ -1,7 +1,13 @@
 import { Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 import {
   getChannelNowNext,
+  mergeFavoriteChannels,
+  normalizeFavoriteChannel,
+  parseFavoritesImport,
   parseM3uPlaylist,
+  reorderFavoriteChannels,
+  serializeFavoritesM3u,
+  toggleFavoriteChannel,
   toProxiedUrl,
   type AppView,
   type Channel,
@@ -14,7 +20,7 @@ import {
   DEFAULT_PLAYLIST_META,
 } from './data/defaultPlaylist';
 import { TopBar } from './components/TopBar';
-import { ChannelRail } from './components/ChannelRail';
+import { ChannelRail, type CategoryGroupOption } from './components/ChannelRail';
 import { VideoStage } from './components/VideoStage';
 import { EpgGuide } from './components/EpgGuide';
 import { PlaylistModal } from './components/PlaylistModal';
@@ -26,36 +32,11 @@ interface StoredPlaylistBundle {
   epgProgrammes?: EpgProgramme[];
 }
 
-const STORAGE_FAVS = 'stream_wasm_favorites_v2';
+const STORAGE_FAVS_LEGACY = 'stream_wasm_favorites_v2';
+const STORAGE_FAVS_V3 = 'stream_wasm_favorites_v3';
 const STORAGE_PLAYLISTS = 'stream_wasm_playlists_v2';
 const STORAGE_ACTIVE_PL = 'stream_wasm_active_playlist_v2';
 const STORAGE_UNAVAILABLE = 'stream_wasm_unavailable_v2';
-
-function loadInitialFavorites(): Set<string> {
-  try {
-    const raw = localStorage.getItem(STORAGE_FAVS);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return new Set(parsed.filter((x) => typeof x === 'string'));
-    }
-  } catch {
-    // Ignore corrupted storage
-  }
-  return new Set();
-}
-
-function loadUnavailableUrls(): Set<string> {
-  try {
-    const raw = localStorage.getItem(STORAGE_UNAVAILABLE);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return new Set(parsed.filter((x) => typeof x === 'string'));
-    }
-  } catch {
-    // Ignore corrupted storage
-  }
-  return new Set();
-}
 
 function loadSavedBundles(): StoredPlaylistBundle[] {
   const defaultBundle: StoredPlaylistBundle = {
@@ -85,6 +66,61 @@ function loadSavedBundles(): StoredPlaylistBundle[] {
   return [defaultBundle];
 }
 
+function loadInitialFavorites(seedChannels: Channel[]): Channel[] {
+  try {
+    const rawV3 = localStorage.getItem(STORAGE_FAVS_V3);
+    if (rawV3) {
+      const parsed = JSON.parse(rawV3);
+      if (Array.isArray(parsed)) {
+        const normalized: Channel[] = [];
+        for (let i = 0; i < parsed.length; i++) {
+          const item = parsed[i];
+          if (item && typeof item === 'object') {
+            const norm = normalizeFavoriteChannel(item as Partial<Channel>, normalized.length);
+            if (norm) normalized.push(norm);
+          }
+        }
+        return mergeFavoriteChannels([], normalized);
+      }
+    }
+
+    // Migrate legacy ID-only favorites from active seed playlist once
+    const rawLegacy = localStorage.getItem(STORAGE_FAVS_LEGACY);
+    if (rawLegacy) {
+      const legacyIds = JSON.parse(rawLegacy);
+      if (Array.isArray(legacyIds)) {
+        const idSet = new Set(legacyIds.filter((x) => typeof x === 'string'));
+        const migrated = seedChannels.filter((c) => idSet.has(c.id));
+        if (migrated.length > 0) {
+          localStorage.setItem(STORAGE_FAVS_V3, JSON.stringify(migrated));
+          return migrated;
+        }
+      }
+    }
+  } catch {
+    // Ignore corrupted storage
+  }
+  return [];
+}
+
+function loadUnavailableUrls(): Set<string> {
+  try {
+    const raw = localStorage.getItem(STORAGE_UNAVAILABLE);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return new Set(parsed.filter((x) => typeof x === 'string'));
+    }
+  } catch {
+    // Ignore corrupted storage
+  }
+  return new Set();
+}
+
+function pickFirstAvailableChannelId(list: Channel[], unavailable: Set<string>): string {
+  const firstVisible = list.find((c) => !unavailable.has(c.url));
+  return firstVisible?.id || '';
+}
+
 export default function App() {
   const initialBundles = loadSavedBundles();
   const savedActiveId = (() => {
@@ -96,6 +132,7 @@ export default function App() {
   })();
   const initialActive =
     initialBundles.find((b) => b.meta.id === savedActiveId) || initialBundles[0];
+  const initialUnavailable = loadUnavailableUrls();
 
   const [bundles, setBundles] = createSignal<StoredPlaylistBundle[]>(initialBundles);
   const [activePlaylistId, setActivePlaylistId] = createSignal<string>(initialActive.meta.id);
@@ -104,10 +141,11 @@ export default function App() {
     initialActive.epgProgrammes ?? null,
   );
   const [activeChannelId, setActiveChannelId] = createSignal<string>(
-    initialActive.channels[0]?.id || '',
+    pickFirstAvailableChannelId(initialActive.channels, initialUnavailable),
   );
 
   let workspaceRef: HTMLElement | undefined;
+  let noticeTimer: number | undefined;
 
   const [activeView, setActiveView] = createSignal<AppView>('player');
   const [importModalOpen, setImportModalOpen] = createSignal(false);
@@ -116,9 +154,21 @@ export default function App() {
   const [fullscreenRailOpen, setFullscreenRailOpen] = createSignal(false);
   const [searchQuery, setSearchQuery] = createSignal('');
   const [activeCategory, setActiveCategory] = createSignal('Todos');
-  const [favorites, setFavorites] = createSignal<Set<string>>(loadInitialFavorites());
-  const [unavailableUrls, setUnavailableUrls] = createSignal<Set<string>>(loadUnavailableUrls());
+  const [favoriteChannels, setFavoriteChannels] = createSignal<Channel[]>(
+    loadInitialFavorites(initialActive.channels),
+  );
+  const [favoriteNotice, setFavoriteNotice] = createSignal<string>('');
+  const [unavailableUrls, setUnavailableUrls] = createSignal<Set<string>>(initialUnavailable);
   const [nowMs, setNowMs] = createSignal(Date.now());
+  const [isOnline, setIsOnline] = createSignal(
+    typeof navigator !== 'undefined' ? navigator.onLine : true,
+  );
+
+  const showFavoriteNotice = (msg: string) => {
+    setFavoriteNotice(msg);
+    if (noticeTimer) clearTimeout(noticeTimer);
+    noticeTimer = window.setTimeout(() => setFavoriteNotice(''), 3200);
+  };
 
   onMount(() => {
     const timer = window.setInterval(() => {
@@ -132,7 +182,12 @@ export default function App() {
         setFullscreenRailOpen(false);
       }
     };
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+
     document.addEventListener('fullscreenchange', onFullscreenChange);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
 
     const ctrl = new AbortController();
     const hydrateDefaultPePlaylist = async () => {
@@ -166,10 +221,15 @@ export default function App() {
         );
 
         if (activePlaylistId() === DEFAULT_PLAYLIST_META.id) {
+          const hidden = unavailableUrls();
           setChannels(parsed.channels);
-          setActiveChannelId((cur) =>
-            parsed.channels.some((c) => c.id === cur) ? cur : parsed.channels[0]?.id || '',
-          );
+          setActiveChannelId((cur) => {
+            const curVisible = parsed.channels.some((c) => c.id === cur && !hidden.has(c.url));
+            if (curVisible) return cur;
+            const curInFavs = favoriteChannels().some((c) => c.id === cur && !hidden.has(c.url));
+            if (curInFavs) return cur;
+            return pickFirstAvailableChannelId(parsed.channels, hidden);
+          });
         }
       } catch {
         // Keep bootstrap pe.m3u channels if offline
@@ -179,7 +239,10 @@ export default function App() {
 
     onCleanup(() => {
       clearInterval(timer);
+      if (noticeTimer) clearTimeout(noticeTimer);
       document.removeEventListener('fullscreenchange', onFullscreenChange);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
       ctrl.abort();
     });
   });
@@ -198,60 +261,87 @@ export default function App() {
     }
   });
 
-  const categories = createMemo<string[]>(() => {
-    const groups = new Set<string>();
+  const favoriteUrlSet = createMemo<Set<string>>(() => {
+    return new Set(favoriteChannels().map((c) => c.url.trim()));
+  });
+
+  const visibleFavorites = createMemo<Channel[]>(() => {
+    const hidden = unavailableUrls();
+    return favoriteChannels().filter((ch) => !hidden.has(ch.url));
+  });
+
+  const visibleTotalCount = createMemo<number>(() => {
+    const hidden = unavailableUrls();
+    let count = 0;
+    for (const ch of channels()) {
+      if (!hidden.has(ch.url)) count++;
+    }
+    return count;
+  });
+
+  const categorySummary = createMemo<{
+    groups: CategoryGroupOption[];
+    hasRadios: boolean;
+  }>(() => {
+    const counts = new Map<string, number>();
     const hidden = unavailableUrls();
     let hasRadios = false;
     for (const ch of channels()) {
       if (hidden.has(ch.url)) continue;
       if (ch.mediaType === 'radio') hasRadios = true;
-      if (ch.group && ch.group.toLowerCase() !== 'radio') groups.add(ch.group);
+      if (ch.group && ch.group.toLowerCase() !== 'radio') {
+        counts.set(ch.group, (counts.get(ch.group) ?? 0) + 1);
+      }
     }
-    return ['Todos', 'Favoritos', ...(hasRadios ? ['Radios'] : []), ...Array.from(groups)];
+    const groups: CategoryGroupOption[] = Array.from(counts.entries()).map(([name, count]) => ({
+      name,
+      count,
+    }));
+    return { groups, hasRadios };
   });
 
-  const hiddenUnavailableCount = createMemo<number>(() => {
-    const hidden = unavailableUrls();
-    if (hidden.size === 0) return 0;
-    let count = 0;
-    for (const ch of channels()) {
-      if (hidden.has(ch.url)) count++;
+  const matchesSearch = (ch: Channel, q: string, progs: EpgProgramme[], now: number): boolean => {
+    if (!q) return true;
+    if (
+      ch.name.toLowerCase().includes(q) ||
+      ch.number.toLowerCase().includes(q) ||
+      ch.group.toLowerCase().includes(q)
+    ) {
+      return true;
     }
-    return count;
-  });
+    if (progs.length === 0) return false;
+    const nowNext = getChannelNowNext(progs, ch, now);
+    return Boolean(nowNext.current?.title.toLowerCase().includes(q));
+  };
 
   const filteredChannels = createMemo<Channel[]>(() => {
     const cat = activeCategory();
     const q = searchQuery().trim().toLowerCase();
-    const favs = favorites();
     const hidden = unavailableUrls();
     const progs = programmes();
     const now = nowMs();
 
+    if (cat === 'Favoritos') {
+      return visibleFavorites().filter((ch) => matchesSearch(ch, q, progs, now));
+    }
+
     return channels().filter((ch) => {
       if (hidden.has(ch.url)) return false;
-      if (cat === 'Favoritos' && !favs.has(ch.id)) return false;
       if (cat === 'Radios' && ch.mediaType !== 'radio') return false;
-      if (cat !== 'Todos' && cat !== 'Favoritos' && cat !== 'Radios' && ch.group !== cat) return false;
-      if (!q) return true;
-
-      if (
-        ch.name.toLowerCase().includes(q) ||
-        ch.number.toLowerCase().includes(q) ||
-        ch.group.toLowerCase().includes(q)
-      ) {
-        return true;
-      }
-
-      if (progs.length === 0) return false;
-      const nowNext = getChannelNowNext(progs, ch, now);
-      return Boolean(nowNext.current?.title.toLowerCase().includes(q));
+      if (cat !== 'Todos' && cat !== 'Radios' && ch.group !== cat) return false;
+      return matchesSearch(ch, q, progs, now);
     });
   });
 
   const activeChannel = createMemo<Channel | null>(() => {
+    const id = activeChannelId();
+    const hidden = unavailableUrls();
     const list = channels();
-    return list.find((c) => c.id === activeChannelId()) || list[0] || null;
+    const inPlaylist = list.find((c) => c.id === id);
+    if (inPlaylist) return inPlaylist;
+    const inFavs = favoriteChannels().find((c) => c.id === id);
+    if (inFavs) return inFavs;
+    return list.find((c) => !hidden.has(c.url)) || list[0] || null;
   });
 
   const persistBundles = (nextBundles: StoredPlaylistBundle[], nextActiveId: string) => {
@@ -264,19 +354,63 @@ export default function App() {
     }
   };
 
-  const toggleFavorite = (channelId: string) => {
-    const next = new Set(favorites());
-    if (next.has(channelId)) {
-      next.delete(channelId);
-    } else {
-      next.add(channelId);
-    }
-    setFavorites(next);
+  const persistFavorites = (next: Channel[]) => {
     try {
-      localStorage.setItem(STORAGE_FAVS, JSON.stringify(Array.from(next)));
+      localStorage.setItem(STORAGE_FAVS_V3, JSON.stringify(next));
     } catch {
       // Ignore storage errors
     }
+  };
+
+  const handleToggleFavorite = (channel: Channel) => {
+    const next = toggleFavoriteChannel(favoriteChannels(), channel);
+    setFavoriteChannels(next);
+    persistFavorites(next);
+  };
+
+  const handleReorderFavorites = (fromUrl: string, toUrl: string) => {
+    const next = reorderFavoriteChannels(favoriteChannels(), fromUrl, toUrl);
+    if (next === favoriteChannels()) return;
+    setFavoriteChannels(next);
+    persistFavorites(next);
+  };
+
+  const handleExportFavorites = () => {
+    const favs = visibleFavorites();
+    if (favs.length === 0) return;
+    const m3u = serializeFavoritesM3u(favs);
+    const blob = new Blob([m3u], { type: 'audio/x-mpegurl;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'stream-wasm-favoritos.m3u';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showFavoriteNotice(
+      favs.length === 1 ? '1 favorito exportado' : `${favs.length} favoritos exportados`,
+    );
+  };
+
+  const handleImportFavorites = (rawText: string) => {
+    const parsed = parseFavoritesImport(rawText);
+    if (parsed.length === 0) {
+      showFavoriteNotice('Sin canales válidos');
+      return;
+    }
+    const prevCount = favoriteChannels().length;
+    const next = mergeFavoriteChannels(favoriteChannels(), parsed);
+    const added = next.length - prevCount;
+    setFavoriteChannels(next);
+    persistFavorites(next);
+    showFavoriteNotice(
+      added === 1
+        ? '1 favorito añadido'
+        : added > 1
+          ? `${added} favoritos añadidos`
+          : 'Los favoritos ya existían',
+    );
   };
 
   const persistUnavailable = (next: Set<string>) => {
@@ -291,21 +425,6 @@ export default function App() {
     if (!url || unavailableUrls().has(url)) return;
     const next = new Set(unavailableUrls());
     next.add(url);
-    setUnavailableUrls(next);
-    persistUnavailable(next);
-  };
-
-  const markChannelAvailable = (url: string) => {
-    if (!url || !unavailableUrls().has(url)) return;
-    const next = new Set(unavailableUrls());
-    next.delete(url);
-    setUnavailableUrls(next);
-    persistUnavailable(next);
-  };
-
-  const restoreUnavailableChannels = () => {
-    if (unavailableUrls().size === 0) return;
-    const next = new Set<string>();
     setUnavailableUrls(next);
     persistUnavailable(next);
   };
@@ -357,11 +476,12 @@ export default function App() {
     };
 
     const nextBundles = [...bundles(), newBundle];
+    const hidden = unavailableUrls();
     setBundles(nextBundles);
     setActivePlaylistId(newId);
     setChannels(res.channels);
     setCustomEpg(res.epgProgrammes && res.epgProgrammes.length > 0 ? res.epgProgrammes : null);
-    setActiveChannelId(res.channels[0]?.id || '');
+    setActiveChannelId(pickFirstAvailableChannelId(res.channels, hidden));
     setActiveCategory('Todos');
     setSearchQuery('');
     setActiveView('player');
@@ -371,10 +491,11 @@ export default function App() {
   const activateBundle = (playlistId: string) => {
     const found = bundles().find((b) => b.meta.id === playlistId);
     if (!found) return;
+    const hidden = unavailableUrls();
     setActivePlaylistId(found.meta.id);
     setChannels(found.channels);
     setCustomEpg(found.epgProgrammes && found.epgProgrammes.length > 0 ? found.epgProgrammes : null);
-    setActiveChannelId(found.channels[0]?.id || '');
+    setActiveChannelId(pickFirstAvailableChannelId(found.channels, hidden));
     setActiveCategory('Todos');
     setSearchQuery('');
     setActiveView('player');
@@ -409,6 +530,12 @@ export default function App() {
         railOpen={railOpenMobile()}
       />
 
+      <Show when={!isOnline()}>
+        <div class={styles.offlineBanner} role="status" data-testid="offline-banner">
+          Sin conexión a internet — la interfaz y listas locales guardadas siguen disponibles.
+        </div>
+      </Show>
+
       <main
         ref={workspaceRef}
         class={`${styles.workspace} ${isFullscreen() ? styles.workspaceFullscreen : ''}`}
@@ -422,25 +549,29 @@ export default function App() {
         </Show>
 
         <ChannelRail
-          channels={channels()}
+          visibleTotalCount={visibleTotalCount()}
           filteredChannels={filteredChannels()}
-          categories={categories()}
+          categoryGroups={categorySummary().groups}
+          hasRadios={categorySummary().hasRadios}
           activeCategory={activeCategory()}
           searchQuery={searchQuery()}
           activeChannelId={activeChannel()?.id || ''}
-          favorites={favorites()}
+          favoriteUrls={favoriteUrlSet()}
+          favoriteCount={visibleFavorites().length}
+          favoriteNotice={favoriteNotice()}
           programmes={programmes()}
           hasEpg={hasEpg()}
           nowMs={nowMs()}
           isOpenMobile={railOpenMobile()}
           isFullscreen={isFullscreen()}
           isOpenFullscreen={fullscreenRailOpen()}
-          hiddenUnavailableCount={hiddenUnavailableCount()}
           onSelectChannel={selectChannel}
           onSelectCategory={setActiveCategory}
           onSearchChange={setSearchQuery}
-          onToggleFavorite={toggleFavorite}
-          onRestoreUnavailable={restoreUnavailableChannels}
+          onToggleFavorite={handleToggleFavorite}
+          onReorderFavorites={handleReorderFavorites}
+          onExportFavorites={handleExportFavorites}
+          onImportFavorites={handleImportFavorites}
           onCloseFullscreen={() => setFullscreenRailOpen(false)}
         />
 
@@ -457,7 +588,6 @@ export default function App() {
             onToggleFullscreenRail={() => setFullscreenRailOpen((v) => !v)}
             onCloseFullscreenRail={() => setFullscreenRailOpen(false)}
             onChannelUnavailable={markChannelUnavailable}
-            onChannelAvailable={markChannelAvailable}
             onOpenEpg={() => setActiveView('epg')}
             onStepChannel={stepChannel}
           />

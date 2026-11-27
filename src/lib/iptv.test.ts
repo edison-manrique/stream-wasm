@@ -5,6 +5,13 @@ import path from 'node:path';
 import { HlsWasmEngine } from './hlsWasm';
 import { parseHlsManifest, parseM3uPlaylist } from './m3uParser';
 import { getChannelNowNext, parseXmltv, parseXmltvTimestamp } from './epgParser';
+import {
+  mergeFavoriteChannels,
+  parseFavoritesImport,
+  reorderFavoriteChannels,
+  serializeFavoritesM3u,
+  toggleFavoriteChannel,
+} from './favorites';
 
 function buildTsPacket(pid: number, pusi: boolean, payload: Uint8Array, continuity = 0): Uint8Array {
   const pkt = new Uint8Array(188);
@@ -284,4 +291,55 @@ test('XMLTV parser and live EPG lookup compute current, next, and progress perce
   assert.equal(nowNext.next?.title, 'Noticiario Cultural');
   assert.equal(Math.round(nowNext.progressPercent), 50);
   assert.equal(nowNext.remainingMinutes, 30);
+});
+
+test('Favorites support cross-list persistence, reordering, M3U export, and JSON/M3U import', () => {
+  const ch1 = {
+    id: 'ch1',
+    number: '001',
+    name: 'Canal Uno',
+    url: 'https://stream.example.com/1.m3u8',
+    group: 'Noticias',
+    tvgId: 'uno.pe',
+    logo: 'https://img.example.com/1.png',
+    mediaType: 'tv' as const,
+  };
+  const ch2 = {
+    id: 'ch2',
+    number: '002',
+    name: 'Radio Sol',
+    url: 'https://radio.example.com/live.aac',
+    group: 'Radio',
+    mediaType: 'radio' as const,
+  };
+
+  let favs = toggleFavoriteChannel([], ch1);
+  favs = toggleFavoriteChannel(favs, ch2);
+  assert.equal(favs.length, 2);
+
+  // Reorder ch2 before ch1
+  favs = reorderFavoriteChannels(favs, ch2.url, ch1.url);
+  assert.equal(favs[0].url, ch2.url);
+  assert.equal(favs[1].url, ch1.url);
+
+  // Export M3U and import back
+  const m3uText = serializeFavoritesM3u(favs);
+  assert.ok(m3uText.includes('#EXTM3U'));
+  assert.ok(m3uText.includes('radio="true"'));
+
+  const importedFromM3u = parseFavoritesImport(m3uText);
+  assert.equal(importedFromM3u.length, 2);
+  assert.equal(importedFromM3u[0].url, ch2.url);
+  assert.equal(importedFromM3u[0].mediaType, 'radio');
+  assert.equal(importedFromM3u[1].tvgId, 'uno.pe');
+
+  // Import JSON with duplicate + new channel
+  const jsonPayload = JSON.stringify([
+    ch1,
+    { name: 'Canal Tres', url: 'https://stream.example.com/3.m3u8', group: 'Cine' },
+  ]);
+  const importedFromJson = parseFavoritesImport(jsonPayload);
+  const merged = mergeFavoriteChannels(favs, importedFromJson);
+  assert.equal(merged.length, 3);
+  assert.equal(merged[2].name, 'Canal Tres');
 });

@@ -36,7 +36,6 @@ interface VideoStageProps {
   onToggleFullscreenRail?: () => void;
   onCloseFullscreenRail?: () => void;
   onChannelUnavailable?: (url: string) => void;
-  onChannelAvailable?: (url: string) => void;
   onOpenEpg: () => void;
   onStepChannel: (delta: number) => void;
 }
@@ -106,7 +105,6 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
         const curUrl = props.channel?.url;
         if (nextStatus === 'playing') {
           setIsPaused(false);
-          if (curUrl) props.onChannelAvailable?.(curUrl);
           bumpControls();
         } else if (nextStatus === 'paused') {
           setIsPaused(true);

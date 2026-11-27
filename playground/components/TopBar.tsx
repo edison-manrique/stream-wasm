@@ -1,6 +1,7 @@
 import { Show, type Component } from 'solid-js';
 import type { AppView } from 'stream-wasm';
 import { MenuIcon, PlusIcon } from './Icons';
+import { PWAInstallButton } from './PWAInstallButton';
 import styles from '../styles/TopBar.module.css';
 
 interface TopBarProps {
@@ -58,6 +59,7 @@ export const TopBar: Component<TopBarProps> = (props) => {
       </nav>
 
       <div class={styles.actionZone}>
+        <PWAInstallButton />
         <button
           type="button"
           class={styles.importBtn}

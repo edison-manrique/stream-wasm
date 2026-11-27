@@ -9,7 +9,7 @@ Librería en TypeScript y WebAssembly (AssemblyScript con `Arena` estático zero
 
 - **Motor AssemblyScript zero-alloc (`assembly/`)**: Toda la memoria se reserva de forma estática en `memory.data` (sin `heap.alloc` ni `memory.grow`), con tabla CRC32 IEEE precomputada, escáner Annex-B acelerado, extracción de metadatos SPS/PPS y cálculo exacto de marcas temporales AAC/H.264.
 - **Wrapper TypeScript (`src/`)**: API limpia (`HlsWasmEngine`, `IntegratedHlsPlayer`, parsers M3U/HLS/XMLTV) con caché de compilación `WebAssembly.Module`, vistas reutilizables sobre el buffer WASM, cambio rápido de resolución y recuperación automática ante cuotas del `SourceBuffer`.
-- **Playground web (`playground/`)**: Interfaz minimalista en SolidJS (`100vw × 100vh`) con estilos modulares centralizados en `playground/styles/`, lista de canales lateral (accesible también dentro del modo pantalla completa), autoocultamiento de controles/cursor al estar inactivo en pantalla completa, ocultamiento automático de canales sin señal, guía EPG en vivo cuando la lista dispone de XMLTV y visualizador de espectro para radios.
+- **Playground web PWA (`playground/`)**: Aplicación web progresiva (PWA instalable con caché offline de la app y del binario WASM) en SolidJS (`100vw × 100vh`) con estilos modulares centralizados en `playground/styles/`, selector compacto de categorías, favoritos persistentes entre listas con reordenamiento por arrastre y exportación/importación M3U/JSON, lista lateral accesible en pantalla completa, autoocultamiento de controles/cursor, ocultamiento permanente de canales sin señal, guía EPG XMLTV opcional y visualizador de espectro para radios.
 
 ## Atajos de teclado en el reproductor
 

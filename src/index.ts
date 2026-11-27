@@ -16,6 +16,15 @@ export {
   formatDurationMin,
 } from './lib/epgParser';
 
+export {
+  normalizeFavoriteChannel,
+  toggleFavoriteChannel,
+  reorderFavoriteChannels,
+  mergeFavoriteChannels,
+  serializeFavoritesM3u,
+  parseFavoritesImport,
+} from './lib/favorites';
+
 export type {
   Channel,
   ChannelMediaType,

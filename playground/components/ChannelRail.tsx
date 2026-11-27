@@ -1,28 +1,45 @@
 import { For, Show, createEffect, createSignal, type Component } from 'solid-js';
 import { getChannelNowNext, type Channel, type EpgProgramme } from 'stream-wasm';
-import { CloseIcon, RadioIcon, SearchIcon, StarIcon } from './Icons';
+import {
+  CloseIcon,
+  DownloadIcon,
+  GripVerticalIcon,
+  RadioIcon,
+  SearchIcon,
+  StarIcon,
+  UploadIcon,
+} from './Icons';
 import styles from '../styles/ChannelRail.module.css';
 
+export interface CategoryGroupOption {
+  name: string;
+  count: number;
+}
+
 interface ChannelRailProps {
-  channels: Channel[];
+  visibleTotalCount: number;
   filteredChannels: Channel[];
-  categories: string[];
+  categoryGroups: CategoryGroupOption[];
+  hasRadios: boolean;
   activeCategory: string;
   searchQuery: string;
   activeChannelId: string;
-  favorites: Set<string>;
+  favoriteUrls: Set<string>;
+  favoriteCount: number;
+  favoriteNotice?: string;
   programmes: EpgProgramme[];
   hasEpg: boolean;
   nowMs: number;
   isOpenMobile: boolean;
   isFullscreen?: boolean;
   isOpenFullscreen?: boolean;
-  hiddenUnavailableCount?: number;
   onSelectChannel: (channel: Channel) => void;
   onSelectCategory: (cat: string) => void;
   onSearchChange: (q: string) => void;
-  onToggleFavorite: (channelId: string) => void;
-  onRestoreUnavailable?: () => void;
+  onToggleFavorite: (channel: Channel) => void;
+  onReorderFavorites: (fromUrl: string, toUrl: string) => void;
+  onExportFavorites: () => void;
+  onImportFavorites: (rawText: string) => void;
   onCloseFullscreen?: () => void;
 }
 
@@ -63,6 +80,20 @@ const ChannelLogo: Component<{ channel: Channel }> = (props) => {
 
 export const ChannelRail: Component<ChannelRailProps> = (props) => {
   let listRef: HTMLDivElement | undefined;
+  let favImportInputRef: HTMLInputElement | undefined;
+
+  const [draggedUrl, setDraggedUrl] = createSignal<string | null>(null);
+  const [dragOverUrl, setDragOverUrl] = createSignal<string | null>(null);
+
+  const isGroupCategory = () =>
+    props.activeCategory !== 'Todos' &&
+    props.activeCategory !== 'Favoritos' &&
+    props.activeCategory !== 'Radios';
+
+  const canDragFavorites = () =>
+    props.activeCategory === 'Favoritos' &&
+    props.searchQuery.trim().length === 0 &&
+    props.filteredChannels.length > 1;
 
   createEffect(() => {
     const activeId = props.activeChannelId;
@@ -70,6 +101,14 @@ export const ChannelRail: Component<ChannelRailProps> = (props) => {
     const activeEl = listRef.querySelector('[aria-current="true"]') as HTMLElement | null;
     activeEl?.scrollIntoView({ block: 'nearest' });
   });
+
+  const handleImportFile = async (e: Event & { currentTarget: HTMLInputElement }) => {
+    const file = e.currentTarget.files?.[0];
+    e.currentTarget.value = '';
+    if (!file) return;
+    const text = await file.text();
+    props.onImportFavorites(text);
+  };
 
   return (
     <aside
@@ -122,38 +161,114 @@ export const ChannelRail: Component<ChannelRailProps> = (props) => {
           </Show>
         </div>
 
-        <div class={styles.categoryStrip} role="tablist" aria-label="Categorías de canales">
-          <For each={props.categories}>
-            {(cat) => (
+        <div class={styles.filterRow} data-testid="category-filter-bar">
+          <div class={styles.primaryTabs} role="tablist" aria-label="Filtros principales">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={props.activeCategory === 'Todos'}
+              class={`${styles.catBtn} ${props.activeCategory === 'Todos' ? styles.catBtnActive : ''}`}
+              onClick={() => props.onSelectCategory('Todos')}
+            >
+              Todos
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={props.activeCategory === 'Favoritos'}
+              class={`${styles.catBtn} ${props.activeCategory === 'Favoritos' ? styles.catBtnActive : ''}`}
+              onClick={() => props.onSelectCategory('Favoritos')}
+              data-testid="tab-favoritos"
+            >
+              Favoritos{props.favoriteCount > 0 ? ` (${props.favoriteCount})` : ''}
+            </button>
+            <Show when={props.hasRadios}>
               <button
                 type="button"
                 role="tab"
-                aria-selected={props.activeCategory === cat}
-                class={`${styles.catBtn} ${props.activeCategory === cat ? styles.catBtnActive : ''}`}
-                onClick={() => props.onSelectCategory(cat)}
+                aria-selected={props.activeCategory === 'Radios'}
+                class={`${styles.catBtn} ${props.activeCategory === 'Radios' ? styles.catBtnActive : ''}`}
+                onClick={() => props.onSelectCategory('Radios')}
               >
-                {cat}
+                Radios
               </button>
-            )}
-          </For>
+            </Show>
+          </div>
+
+          <Show when={props.categoryGroups.length > 0}>
+            <select
+              class={`${styles.categorySelect} ${isGroupCategory() ? styles.categorySelectActive : ''}`}
+              aria-label="Filtrar por categoría"
+              data-testid="category-select"
+              value={isGroupCategory() ? props.activeCategory : ''}
+              onChange={(e) => {
+                const val = e.currentTarget.value;
+                props.onSelectCategory(val || 'Todos');
+              }}
+            >
+              <option value="">Categorías ({props.categoryGroups.length})</option>
+              <For each={props.categoryGroups}>
+                {(grp) => (
+                  <option value={grp.name}>
+                    {grp.name} ({grp.count})
+                  </option>
+                )}
+              </For>
+            </select>
+          </Show>
         </div>
+
+        <Show when={props.activeCategory === 'Favoritos'}>
+          <div class={styles.favActionsBar} data-testid="favorites-actions">
+            <button
+              type="button"
+              class={styles.favActionBtn}
+              disabled={props.favoriteCount === 0}
+              onClick={() => props.onExportFavorites()}
+              data-testid="export-favorites-btn"
+            >
+              <DownloadIcon size={13} />
+              <span>Exportar M3U</span>
+            </button>
+            <button
+              type="button"
+              class={styles.favActionBtn}
+              onClick={() => favImportInputRef?.click()}
+              data-testid="import-favorites-btn"
+            >
+              <UploadIcon size={13} />
+              <span>Importar</span>
+            </button>
+            <input
+              ref={favImportInputRef}
+              type="file"
+              accept=".m3u,.m3u8,.json,.txt"
+              class={styles.hiddenFileInput}
+              onChange={(e) => void handleImportFile(e)}
+              data-testid="import-favorites-input"
+            />
+          </div>
+        </Show>
 
         <div class={styles.railMetaRow}>
           <span class="tabular">
-            {props.filteredChannels.length} de {props.channels.length} canales
+            {props.activeCategory === 'Favoritos'
+              ? props.filteredChannels.length === 1
+                ? '1 favorito'
+                : `${props.filteredChannels.length} favoritos`
+              : `${props.filteredChannels.length} de ${props.visibleTotalCount} canales`}
           </span>
           <Show
-            when={(props.hiddenUnavailableCount ?? 0) > 0 && props.onRestoreUnavailable}
-            fallback={<span>{props.activeCategory}</span>}
+            when={props.favoriteNotice}
+            fallback={
+              <span>
+                {canDragFavorites() ? 'Arrastra para reordenar' : props.activeCategory}
+              </span>
+            }
           >
-            <button
-              type="button"
-              class={styles.restoreHiddenBtn}
-              onClick={() => props.onRestoreUnavailable?.()}
-              aria-label={`Mostrar ${props.hiddenUnavailableCount} canales ocultos sin señal`}
-            >
-              {props.hiddenUnavailableCount} ocultos · Mostrar
-            </button>
+            <span class={styles.metaNotice} data-testid="favorites-notice">
+              {props.favoriteNotice}
+            </span>
           </Show>
         </div>
       </div>
@@ -163,38 +278,100 @@ export const ChannelRail: Component<ChannelRailProps> = (props) => {
           when={props.filteredChannels.length > 0}
           fallback={
             <div class={styles.emptyState}>
-              <span>No hay canales disponibles para el filtro actual.</span>
-              <button
-                type="button"
-                class={styles.emptyResetBtn}
-                onClick={() => {
-                  props.onSearchChange('');
-                  props.onSelectCategory('Todos');
-                  if ((props.hiddenUnavailableCount ?? 0) > 0) {
-                    props.onRestoreUnavailable?.();
-                  }
-                }}
-              >
-                {(props.hiddenUnavailableCount ?? 0) > 0
-                  ? 'Mostrar todos (incl. ocultos)'
-                  : 'Ver todos los canales'}
-              </button>
+              <span>
+                {props.activeCategory === 'Favoritos' && !props.searchQuery.trim()
+                  ? 'Aún no tienes canales guardados en favoritos.'
+                  : 'No hay canales disponibles para el filtro actual.'}
+              </span>
+              <Show when={props.activeCategory !== 'Favoritos' || props.searchQuery.trim().length > 0}>
+                <button
+                  type="button"
+                  class={styles.emptyResetBtn}
+                  onClick={() => {
+                    props.onSearchChange('');
+                    props.onSelectCategory('Todos');
+                  }}
+                >
+                  Ver todos los canales
+                </button>
+              </Show>
             </div>
           }
         >
           <For each={props.filteredChannels}>
             {(channel) => {
               const isActive = () => props.activeChannelId === channel.id;
-              const isFav = () => props.favorites.has(channel.id);
+              const isFav = () => props.favoriteUrls.has(channel.url.trim());
               const epg = () =>
                 props.hasEpg ? getChannelNowNext(props.programmes, channel, props.nowMs) : null;
+              const isDragging = () => draggedUrl() === channel.url;
+              const isDropTarget = () =>
+                dragOverUrl() === channel.url && draggedUrl() !== channel.url;
 
               return (
-                <div class={`${styles.channelRow} ${isActive() ? styles.channelRowActive : ''}`}>
-                  <button
-                    type="button"
+                <div
+                  class={`${styles.channelRow} ${isActive() ? styles.channelRowActive : ''} ${
+                    isDragging() ? styles.channelRowDragging : ''
+                  } ${isDropTarget() ? styles.channelRowDropTarget : ''}`}
+                  draggable={canDragFavorites()}
+                  data-fav-url={channel.url}
+                  onDragStart={(e) => {
+                    if (!canDragFavorites()) return;
+                    setDraggedUrl(channel.url);
+                    if (e.dataTransfer) {
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', channel.url);
+                    }
+                  }}
+                  onDragOver={(e) => {
+                    if (!canDragFavorites()) return;
+                    const activeDrag = draggedUrl();
+                    if (!activeDrag || activeDrag === channel.url) return;
+                    e.preventDefault();
+                    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+                    setDragOverUrl(channel.url);
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverUrl() === channel.url) {
+                      setDragOverUrl(null);
+                    }
+                  }}
+                  onDrop={(e) => {
+                    if (!canDragFavorites()) return;
+                    e.preventDefault();
+                    const fromUrl = draggedUrl() || e.dataTransfer?.getData('text/plain') || '';
+                    setDraggedUrl(null);
+                    setDragOverUrl(null);
+                    if (fromUrl && fromUrl !== channel.url) {
+                      props.onReorderFavorites(fromUrl, channel.url);
+                    }
+                  }}
+                  onDragEnd={() => {
+                    setDraggedUrl(null);
+                    setDragOverUrl(null);
+                  }}
+                >
+                  <Show when={canDragFavorites()}>
+                    <span
+                      class={styles.dragHandle}
+                      title="Arrastrar para reordenar"
+                      aria-hidden="true"
+                    >
+                      <GripVerticalIcon size={13} />
+                    </span>
+                  </Show>
+
+                  <div
+                    role="button"
+                    tabIndex={0}
                     class={styles.channelSelectBtn}
                     onClick={() => props.onSelectChannel(channel)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        props.onSelectChannel(channel);
+                      }
+                    }}
                     aria-current={isActive() ? 'true' : undefined}
                   >
                     <span class={styles.channelNum}>{channel.number}</span>
@@ -205,7 +382,8 @@ export const ChannelRail: Component<ChannelRailProps> = (props) => {
                       </div>
                       <span class={styles.epgMiniTitle}>
                         {channel.mediaType === 'radio' ? 'Radio · ' : ''}
-                        {epg()?.current?.title || (channel.mediaType === 'radio' ? 'Audio en vivo' : channel.group)}
+                        {epg()?.current?.title ||
+                          (channel.mediaType === 'radio' ? 'Audio en vivo' : channel.group)}
                       </span>
                       <Show when={epg()?.current}>
                         <div class={styles.progressTrack} aria-hidden="true">
@@ -216,12 +394,12 @@ export const ChannelRail: Component<ChannelRailProps> = (props) => {
                         </div>
                       </Show>
                     </div>
-                  </button>
+                  </div>
 
                   <button
                     type="button"
                     class={`${styles.favBtn} ${isFav() ? styles.favBtnActive : ''}`}
-                    onClick={() => props.onToggleFavorite(channel.id)}
+                    onClick={() => props.onToggleFavorite(channel)}
                     aria-label={
                       isFav()
                         ? `Quitar ${channel.name} de favoritos`
