@@ -249,15 +249,18 @@ export class HlsWasmEngine {
 
     const avcHex = (avcCode > 0 ? avcCode : 0x42e01e).toString(16).padStart(6, '0').toUpperCase();
     const codecs: string[] = [];
-    if (videoPid >= 0 && width > 0) {
+    const hasVideoTrack = videoPid >= 0 && width > 0;
+    const hasAudioTrack = audioPid >= 0;
+    if (hasVideoTrack) {
       codecs.push(`avc1.${avcHex}`);
     }
-    if (audioPid >= 0) {
+    if (hasAudioTrack) {
       codecs.push(`mp4a.40.${audioProfile > 0 ? audioProfile : 2}`);
     }
+    const container = hasVideoTrack || !hasAudioTrack ? 'video/mp4' : 'audio/mp4';
     const codecString =
       codecs.length > 0
-        ? `video/mp4; codecs="${codecs.join(',')}"`
+        ? `${container}; codecs="${codecs.join(',')}"`
         : 'video/mp4; codecs="avc1.42E01E,mp4a.40.2"';
 
     const stats: WasmRemuxStats = {

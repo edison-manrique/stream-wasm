@@ -8,3 +8,6 @@ coverage/
 !.env.example
 .aistudio
 public/assets/aistudio
+playground/dev-dist
+dev-dist
+

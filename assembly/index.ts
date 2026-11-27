@@ -60,18 +60,25 @@ export function computeThroughputKbps(bytes: i32, durationMs: f64): f64 {
 
 // Procesa un segmento TS (mode=0) o AAC ADTS crudo (mode=1) desde TS_INPUT_PTR y vuelca resultados en PARAM_OUT_PTR
 function finalizeRemux(): i32 {
-  const hasVideo = DemuxState.videoSampleCount > 0;
+  const validVideoConfig = DemuxState.spsLen > 0 && DemuxState.ppsLen > 0;
+  const hasVideo = DemuxState.videoSampleCount > 0 && validVideoConfig;
   const hasAudio = DemuxState.audioSampleCount > 0;
 
   let initReady = false;
-  if (hasVideo || hasAudio) {
-    if (DemuxState.initDirty) {
+  if (!MuxState.initBuilt) {
+    if (hasVideo || hasAudio) {
       buildInitSegmentZeroAlloc(hasVideo, hasAudio);
       initReady = true;
+      buildMediaSegmentZeroAlloc(MuxState.initHasVideo, MuxState.initHasAudio);
+    } else {
+      MuxState.mediaLen = 0;
     }
-    buildMediaSegmentZeroAlloc();
   } else {
-    MuxState.mediaLen = 0;
+    if (DemuxState.initDirty && (hasVideo || hasAudio)) {
+      buildInitSegmentZeroAlloc(MuxState.initHasVideo, MuxState.initHasAudio);
+      initReady = true;
+    }
+    buildMediaSegmentZeroAlloc(MuxState.initHasVideo, MuxState.initHasAudio);
   }
 
   const hasOutput: i32 = MuxState.mediaLen > 0 ? 1 : 0;
@@ -80,13 +87,16 @@ function finalizeRemux(): i32 {
     ((<i32>SpsMetadata.compat) << 8) |
     <i32>SpsMetadata.level;
 
+  const outVideoPid: i32 = MuxState.initHasVideo ? DemuxState.videoPid : -1;
+  const outAudioPid: i32 = MuxState.initHasAudio ? DemuxState.audioPid : -1;
+
   store<i32>(PARAM_OUT_PTR + OUT_HAS_OUTPUT, hasOutput);
   store<i32>(PARAM_OUT_PTR + OUT_INIT_LEN, initReady ? MuxState.initLen : 0);
   store<i32>(PARAM_OUT_PTR + OUT_MEDIA_LEN, MuxState.mediaLen);
-  store<i32>(PARAM_OUT_PTR + OUT_VIDEO_PID, DemuxState.videoPid);
-  store<i32>(PARAM_OUT_PTR + OUT_AUDIO_PID, DemuxState.audioPid);
-  store<i32>(PARAM_OUT_PTR + OUT_WIDTH, hasVideo ? SpsMetadata.width : 0);
-  store<i32>(PARAM_OUT_PTR + OUT_HEIGHT, hasVideo ? SpsMetadata.height : 0);
+  store<i32>(PARAM_OUT_PTR + OUT_VIDEO_PID, outVideoPid);
+  store<i32>(PARAM_OUT_PTR + OUT_AUDIO_PID, outAudioPid);
+  store<i32>(PARAM_OUT_PTR + OUT_WIDTH, MuxState.initHasVideo ? SpsMetadata.width : 0);
+  store<i32>(PARAM_OUT_PTR + OUT_HEIGHT, MuxState.initHasVideo ? SpsMetadata.height : 0);
   store<i32>(PARAM_OUT_PTR + OUT_SAMPLE_RATE, DemuxState.audioSampleRate);
   store<i32>(PARAM_OUT_PTR + OUT_CHANNELS, DemuxState.audioChannels);
   store<i32>(PARAM_OUT_PTR + OUT_PACKETS, DemuxState.processedPackets);

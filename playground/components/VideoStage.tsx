@@ -99,7 +99,10 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
     videoRef.volume = volume();
 
     player = new IntegratedHlsPlayer(videoRef, {
-      onStatus: (nextStatus, err) => {
+      onStatus: (nextStatus, err, sourceUrl) => {
+        if (sourceUrl && props.channel?.url !== sourceUrl) {
+          return;
+        }
         setStatus(nextStatus);
         setErrorMsg(err || '');
         const curUrl = props.channel?.url;
@@ -110,7 +113,9 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
           setIsPaused(true);
           setControlsPinned(true);
         } else if (nextStatus === 'error') {
-          if (curUrl) props.onChannelUnavailable?.(curUrl);
+          if (curUrl && (!sourceUrl || sourceUrl === curUrl)) {
+            props.onChannelUnavailable?.(curUrl);
+          }
         }
       },
       onLevels: (lvls, activeIdx) => {

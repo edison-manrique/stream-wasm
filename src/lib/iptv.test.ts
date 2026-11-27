@@ -383,3 +383,104 @@ test('Hidden channels never hide favorites, do not duplicate, and unhide when ad
   assert.equal(nextFavs.length, 2);
   assert.equal(hidden.length, 0);
 });
+
+import { inspectMp4Init, looksLikeMpegTs, resolveCmafCodecString } from './mp4Inspect';
+
+test('MP4 init inspector detects video-only vs muxed tracks and narrows CMAF codec strings', async () => {
+  const wasmPath = path.resolve(process.cwd(), 'public/wasm/hls-engine.wasm');
+  const wasmBytes = fs.readFileSync(wasmPath);
+  const engine = await HlsWasmEngine.create(wasmBytes);
+
+  // Build muxed init segment via WASM
+  const muxedResult = engine.remuxTsSegment(buildSyntheticMpegTsSegment());
+  assert.ok(muxedResult.initSegment);
+  const muxedInfo = inspectMp4Init(muxedResult.initSegment!);
+  assert.ok(muxedInfo);
+  assert.equal(muxedInfo!.hasVideo, true);
+  assert.equal(muxedInfo!.hasAudio, true);
+  assert.equal(
+    resolveCmafCodecString(muxedResult.initSegment!, 'avc1.4d4028,mp4a.40.2'),
+    'video/mp4; codecs="avc1.4d4028,mp4a.40.2"',
+  );
+
+  // Build video-only TS segment (PMT declares audio PID 0x0101, but 0 audio packets exist)
+  const fullTs = buildSyntheticMpegTsSegment();
+  const videoOnlyTs = fullTs.subarray(0, 188 * 3); // PAT + PMT + Video only
+  engine.reset();
+  const vOnlyResult = engine.remuxTsSegment(videoOnlyTs);
+  assert.equal(vOnlyResult.hasOutput, true);
+  assert.equal(vOnlyResult.stats.audioPid, -1);
+  assert.equal(vOnlyResult.codecString.includes('mp4a'), false);
+  assert.ok(vOnlyResult.initSegment);
+
+  const vOnlyInfo = inspectMp4Init(vOnlyResult.initSegment!);
+  assert.ok(vOnlyInfo);
+  assert.equal(vOnlyInfo!.hasVideo, true);
+  assert.equal(vOnlyInfo!.hasAudio, false);
+  // Master playlist claiming avc1.4d4028,mp4a.40.2 against a video-only init must narrow to avc1 only
+  assert.equal(
+    resolveCmafCodecString(vOnlyResult.initSegment!, 'avc1.4d4028,mp4a.40.2'),
+    'video/mp4; codecs="avc1.4d4028"',
+  );
+  assert.equal(looksLikeMpegTs(fullTs), true);
+  assert.equal(looksLikeMpegTs(vOnlyResult.initSegment!), false);
+});
+
+test('WASM Engine suppresses video frames arriving before first SPS/PPS instead of emitting broken avcC', async () => {
+  const wasmPath = path.resolve(process.cwd(), 'public/wasm/hls-engine.wasm');
+  const wasmBytes = fs.readFileSync(wasmPath);
+  const engine = await HlsWasmEngine.create(wasmBytes);
+
+  const patPayload = new Uint8Array([
+    0x00, 0x00, 0xB0, 0x0D, 0x00, 0x01, 0xC1, 0x00, 0x00,
+    0x00, 0x01, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00,
+  ]);
+  const pmtPayload = new Uint8Array([
+    0x00, 0x02, 0xB0, 0x12, 0x00, 0x01, 0xC1, 0x00, 0x00,
+    0xE1, 0x00, 0xF0, 0x00,
+    0x1B, 0xE1, 0x00, 0xF0, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+  ]);
+  // IDR slice WITHOUT preceding SPS/PPS
+  const videoNoSps = new Uint8Array([
+    0x00, 0x00, 0x01, 0xE0, 0x00, 0x00, 0x80, 0x80, 0x05,
+    0x21, 0x00, 0x05, 0xBF, 0x21,
+    0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x21, 0xA0,
+  ]);
+  const ts = new Uint8Array(188 * 3);
+  ts.set(buildTsPacket(0x0000, true, patPayload, 0), 0);
+  ts.set(buildTsPacket(0x1000, true, pmtPayload, 0), 188);
+  ts.set(buildTsPacket(0x0100, true, videoNoSps, 0), 376);
+
+  const res = engine.remuxTsSegment(ts);
+  assert.equal(res.hasOutput, false);
+  assert.equal(res.initSegment, null);
+});
+
+test('HLS manifest parser supports EXT-X-MEDIA audio, EXT-X-BYTERANGE, and EXT-X-KEY', () => {
+  const master = `#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="Español",DEFAULT=YES,URI="audio/es.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=2800000,RESOLUTION=1920x1080,CODECS="avc1.4d4028,mp4a.40.2",AUDIO="aac"
+video/1080p.m3u8`;
+
+  const parsedMaster = parseHlsManifest(master, 'https://cdn.example.com/live/master.m3u8');
+  assert.equal(parsedMaster.isMaster, true);
+  assert.equal(parsedMaster.levels.length, 1);
+  assert.equal(parsedMaster.levels[0].audioGroup, 'aac');
+  assert.equal(parsedMaster.levels[0].audioUrl, 'https://cdn.example.com/live/audio/es.m3u8');
+
+  const media = `#EXTM3U
+#EXT-X-TARGETDURATION:4
+#EXT-X-MAP:URI="init.mp4",BYTERANGE="720@0"
+#EXT-X-KEY:METHOD=AES-128,URI="https://keys.example.com/k.bin",IV=0x00000000000000000000000000000001
+#EXTINF:4.0,
+#EXT-X-BYTERANGE:1024@720
+seg0.m4s`;
+
+  const parsedMedia = parseHlsManifest(media, 'https://cdn.example.com/live/1080p.m3u8');
+  assert.equal(parsedMedia.segments.length, 1);
+  assert.deepEqual(parsedMedia.segments[0].mapByteRange, { length: 720, offset: 0 });
+  assert.deepEqual(parsedMedia.segments[0].byteRange, { length: 1024, offset: 720 });
+  assert.equal(parsedMedia.segments[0].key?.method, 'AES-128');
+  assert.equal(parsedMedia.segments[0].key?.uri, 'https://keys.example.com/k.bin');
+});

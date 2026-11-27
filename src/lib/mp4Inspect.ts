@@ -1,0 +1,207 @@
+export interface Mp4InitInfo {
+  hasVideo: boolean;
+  hasAudio: boolean;
+  videoCodecs: string[];
+  audioCodecs: string[];
+  codecString: string;
+}
+
+function readU32(bytes: Uint8Array, offset: number): number {
+  return (
+    ((bytes[offset] << 24) |
+      (bytes[offset + 1] << 16) |
+      (bytes[offset + 2] << 8) |
+      bytes[offset + 3]) >>>
+    0
+  );
+}
+
+function readFourCC(bytes: Uint8Array, offset: number): string {
+  return String.fromCharCode(
+    bytes[offset],
+    bytes[offset + 1],
+    bytes[offset + 2],
+    bytes[offset + 3],
+  );
+}
+
+function findBoxes(
+  bytes: Uint8Array,
+  start: number,
+  end: number,
+  targetType: string,
+): Array<{ start: number; payloadStart: number; end: number }> {
+  const results: Array<{ start: number; payloadStart: number; end: number }> = [];
+  let pos = start;
+  while (pos + 8 <= end) {
+    let size = readU32(bytes, pos);
+    const type = readFourCC(bytes, pos + 4);
+    let headerSize = 8;
+    if (size === 1) {
+      if (pos + 16 > end) break;
+      const hi = readU32(bytes, pos + 8);
+      const lo = readU32(bytes, pos + 12);
+      size = hi * 4294967296 + lo;
+      headerSize = 16;
+    } else if (size === 0) {
+      size = end - pos;
+    }
+    if (size < headerSize || pos + size > end) break;
+    const boxEnd = pos + size;
+    if (type === targetType) {
+      results.push({ start: pos, payloadStart: pos + headerSize, end: boxEnd });
+    }
+    pos = boxEnd;
+  }
+  return results;
+}
+
+function toHex2(n: number): string {
+  return (n & 0xff).toString(16).padStart(2, '0');
+}
+
+export function looksLikeMpegTs(bytes: Uint8Array): boolean {
+  if (bytes.byteLength >= 376) {
+    return bytes[0] === 0x47 && bytes[188] === 0x47;
+  }
+  return bytes.byteLength >= 188 && bytes[0] === 0x47;
+}
+
+export function inspectMp4Init(bytes: Uint8Array): Mp4InitInfo | null {
+  if (bytes.byteLength < 24) return null;
+  const moovs = findBoxes(bytes, 0, bytes.byteLength, 'moov');
+  if (moovs.length === 0) return null;
+
+  const videoCodecs: string[] = [];
+  const audioCodecs: string[] = [];
+
+  for (const moov of moovs) {
+    const traks = findBoxes(bytes, moov.payloadStart, moov.end, 'trak');
+    for (const trak of traks) {
+      const mdias = findBoxes(bytes, trak.payloadStart, trak.end, 'mdia');
+      for (const mdia of mdias) {
+        let handlerType = '';
+        const hdlrs = findBoxes(bytes, mdia.payloadStart, mdia.end, 'hdlr');
+        if (hdlrs.length > 0 && hdlrs[0].payloadStart + 12 <= hdlrs[0].end) {
+          handlerType = readFourCC(bytes, hdlrs[0].payloadStart + 8);
+        }
+        const minfs = findBoxes(bytes, mdia.payloadStart, mdia.end, 'minf');
+        for (const minf of minfs) {
+          const stbls = findBoxes(bytes, minf.payloadStart, minf.end, 'stbl');
+          for (const stbl of stbls) {
+            const stsds = findBoxes(bytes, stbl.payloadStart, stbl.end, 'stsd');
+            for (const stsd of stsds) {
+              // stsd payload: version(1) + flags(3) + entry_count(4) + sample entries
+              let entryPos = stsd.payloadStart + 8;
+              while (entryPos + 8 <= stsd.end) {
+                const entrySize = readU32(bytes, entryPos);
+                const entryType = readFourCC(bytes, entryPos + 4);
+                if (entrySize < 8 || entryPos + entrySize > stsd.end) break;
+
+                if (entryType === 'avc1' || entryType === 'avc3') {
+                  // VisualSampleEntry has 78 bytes before nested boxes (86 total including size+type)
+                  let parsedCodec = `${entryType}.4d401f`;
+                  const innerStart = entryPos + 86;
+                  if (innerStart < entryPos + entrySize) {
+                    const avcCs = findBoxes(bytes, innerStart, entryPos + entrySize, 'avcC');
+                    if (avcCs.length > 0 && avcCs[0].payloadStart + 4 <= avcCs[0].end) {
+                      const p = avcCs[0].payloadStart;
+                      parsedCodec = `${entryType}.${toHex2(bytes[p + 1])}${toHex2(bytes[p + 2])}${toHex2(bytes[p + 3])}`;
+                    }
+                  }
+                  if (!videoCodecs.includes(parsedCodec)) videoCodecs.push(parsedCodec);
+                } else if (entryType === 'hev1' || entryType === 'hvc1') {
+                  if (!videoCodecs.includes(`${entryType}.1.6.L93.B0`)) {
+                    videoCodecs.push(`${entryType}.1.6.L93.B0`);
+                  }
+                } else if (entryType === 'vp09' || entryType === 'av01') {
+                  if (!videoCodecs.includes(entryType)) videoCodecs.push(entryType);
+                } else if (entryType === 'mp4a') {
+                  const mp4aCodec = 'mp4a.40.2';
+                  if (!audioCodecs.includes(mp4aCodec)) audioCodecs.push(mp4aCodec);
+                } else if (entryType === 'ac-3' || entryType === 'ec-3') {
+                  if (!audioCodecs.includes(entryType)) audioCodecs.push(entryType);
+                } else if (entryType === 'Opus' || entryType === 'opus') {
+                  if (!audioCodecs.includes('opus')) audioCodecs.push('opus');
+                } else if (handlerType === 'vide' && videoCodecs.length === 0) {
+                  videoCodecs.push(entryType);
+                } else if (handlerType === 'soun' && audioCodecs.length === 0) {
+                  audioCodecs.push(entryType);
+                }
+
+                entryPos += entrySize;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const hasVideo = videoCodecs.length > 0;
+  const hasAudio = audioCodecs.length > 0;
+  if (!hasVideo && !hasAudio) return null;
+
+  const all = [...videoCodecs, ...audioCodecs];
+  const container = hasVideo ? 'video/mp4' : 'audio/mp4';
+  return {
+    hasVideo,
+    hasAudio,
+    videoCodecs,
+    audioCodecs,
+    codecString: `${container}; codecs="${all.join(',')}"`,
+  };
+}
+
+function isAudioCodecToken(codec: string): boolean {
+  const lower = codec.trim().toLowerCase();
+  return (
+    lower.startsWith('mp4a') ||
+    lower.startsWith('ac-3') ||
+    lower.startsWith('ec-3') ||
+    lower === 'opus' ||
+    lower.startsWith('flac')
+  );
+}
+
+export function resolveCmafCodecString(
+  initBytes: Uint8Array | null,
+  declaredCodecs?: string,
+): string {
+  const info = initBytes ? inspectMp4Init(initBytes) : null;
+  const declaredTokens = (declaredCodecs || '')
+    .split(',')
+    .map((t) => t.trim())
+    .filter(Boolean);
+
+  if (info) {
+    const declaredVideo = declaredTokens.filter((t) => !isAudioCodecToken(t));
+    const declaredAudio = declaredTokens.filter((t) => isAudioCodecToken(t));
+    const resolvedTokens: string[] = [];
+
+    if (info.hasVideo) {
+      if (declaredVideo.length > 0) {
+        resolvedTokens.push(declaredVideo[0]);
+      } else {
+        resolvedTokens.push(...info.videoCodecs);
+      }
+    }
+    if (info.hasAudio) {
+      if (declaredAudio.length > 0) {
+        resolvedTokens.push(declaredAudio[0]);
+      } else {
+        resolvedTokens.push(...info.audioCodecs);
+      }
+    }
+
+    const container = info.hasVideo ? 'video/mp4' : 'audio/mp4';
+    return `${container}; codecs="${resolvedTokens.join(',')}"`;
+  }
+
+  if (declaredTokens.length > 0) {
+    const hasVideo = declaredTokens.some((t) => !isAudioCodecToken(t));
+    return `${hasVideo ? 'video/mp4' : 'audio/mp4'}; codecs="${declaredTokens.join(',')}"`;
+  }
+
+  return 'video/mp4; codecs="avc1.640028,mp4a.40.2"';
+}

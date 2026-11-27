@@ -1,8 +1,72 @@
 import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, type Plugin} from 'vite';
 import solidPlugin from 'vite-plugin-solid';
-import {VitePWA} from 'vite-plugin-pwa';
+
+function buildManifestJson(basePath: string): string {
+  return JSON.stringify(
+    {
+      id: basePath,
+      name: 'stream-wasm',
+      short_name: 'stream-wasm',
+      description:
+        'Reproductor IPTV M3U, señales HLS y radio en vivo con motor WebAssembly zero-alloc.',
+      theme_color: '#090a0d',
+      background_color: '#090a0d',
+      display: 'standalone',
+      orientation: 'any',
+      scope: basePath,
+      start_url: basePath,
+      icons: [
+        {
+          src: 'pwa-192x192.png',
+          sizes: '192x192',
+          type: 'image/png',
+          purpose: 'any',
+        },
+        {
+          src: 'pwa-512x512.png',
+          sizes: '512x512',
+          type: 'image/png',
+          purpose: 'any',
+        },
+        {
+          src: 'pwa-maskable-512x512.png',
+          sizes: '512x512',
+          type: 'image/png',
+          purpose: 'maskable',
+        },
+      ],
+    },
+    null,
+    2,
+  );
+}
+
+function streamWasmPwaPlugin(basePath: string): Plugin {
+  const manifestContent = buildManifestJson(basePath);
+  return {
+    name: 'stream-wasm-lightweight-pwa',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const cleanUrl = (req.url || '').split('?')[0];
+        if (cleanUrl === '/manifest.webmanifest' || cleanUrl.endsWith('/manifest.webmanifest')) {
+          res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+          res.end(manifestContent);
+          return;
+        }
+        next();
+      });
+    },
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'manifest.webmanifest',
+        source: manifestContent,
+      });
+    },
+  };
+}
 
 export default defineConfig(() => {
   const basePath = process.env.VITE_BASE_PATH || '/';
@@ -16,78 +80,7 @@ export default defineConfig(() => {
     },
     plugins: [
       solidPlugin(),
-      VitePWA({
-        registerType: 'autoUpdate',
-        injectRegister: null,
-        includeAssets: [
-          'favicon.svg',
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
-        ],
-        manifest: {
-          id: basePath,
-          name: 'stream-wasm',
-          short_name: 'stream-wasm',
-          description:
-            'Reproductor IPTV M3U, señales HLS y radio en vivo con motor WebAssembly zero-alloc.',
-          theme_color: '#090a0d',
-          background_color: '#090a0d',
-          display: 'standalone',
-          orientation: 'any',
-          scope: basePath,
-          start_url: basePath,
-          icons: [
-            {
-              src: 'pwa-192x192.png',
-              sizes: '192x192',
-              type: 'image/png',
-              purpose: 'any',
-            },
-            {
-              src: 'pwa-512x512.png',
-              sizes: '512x512',
-              type: 'image/png',
-              purpose: 'any',
-            },
-            {
-              src: 'pwa-maskable-512x512.png',
-              sizes: '512x512',
-              type: 'image/png',
-              purpose: 'maskable',
-            },
-          ],
-        },
-        workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,wasm,woff,woff2}'],
-          globIgnores: ['assets/aistudio/**'],
-          navigateFallbackDenylist: [/^\/api\//],
-          runtimeCaching: [
-            {
-              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-              handler: 'StaleWhileRevalidate',
-              options: {
-                cacheName: 'google-fonts-stylesheets',
-                expiration: {maxEntries: 10, maxAgeSeconds: 60 * 60 * 24 * 365},
-              },
-            },
-            {
-              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'google-fonts-webfonts',
-                expiration: {maxEntries: 20, maxAgeSeconds: 60 * 60 * 24 * 365},
-                cacheableResponse: {statuses: [0, 200]},
-              },
-            },
-          ],
-        },
-        devOptions: {
-          enabled: true,
-          type: 'module',
-        },
-      }),
+      streamWasmPwaPlugin(basePath),
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',

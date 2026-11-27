@@ -5,12 +5,26 @@ export interface ParsedM3uPlaylist {
   channels: Channel[];
 }
 
+export interface HlsByteRange {
+  length: number;
+  offset?: number;
+}
+
+export interface HlsKeyInfo {
+  method: string;
+  uri?: string;
+  iv?: string;
+}
+
 export interface HlsSegment {
   uri: string;
   duration: number;
   sequence: number;
   discontinuity: boolean;
   mapUri?: string;
+  mapByteRange?: HlsByteRange;
+  byteRange?: HlsByteRange;
+  key?: HlsKeyInfo;
 }
 
 export interface ParsedHlsManifest {
@@ -191,31 +205,66 @@ export function parseM3uPlaylist(content: string): ParsedM3uPlaylist {
   return { epgUrl, channels };
 }
 
+function parseByteRangeValue(raw: string): HlsByteRange | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const [lenStr, offStr] = trimmed.split('@');
+  const length = parseInt(lenStr, 10);
+  if (!Number.isFinite(length) || length <= 0) return undefined;
+  const offset = offStr !== undefined ? parseInt(offStr, 10) : undefined;
+  return {
+    length,
+    offset: offset !== undefined && Number.isFinite(offset) && offset >= 0 ? offset : undefined,
+  };
+}
+
 export function parseHlsManifest(content: string, manifestUrl: string): ParsedHlsManifest {
   const lines = content.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
   const levels: HlsQualityLevel[] = [];
   const segments: HlsSegment[] = [];
+  const audioGroups = new Map<string, string>();
 
   let isMaster = false;
   let targetDuration = 6;
   let mediaSequence = 0;
   let isEndList = false;
   let currentMapUri: string | undefined;
+  let currentMapByteRange: HlsByteRange | undefined;
+  let currentKey: HlsKeyInfo | undefined;
 
   let pendingStreamInf: {
     bandwidth: number;
     width?: number;
     height?: number;
     codecs?: string;
+    audioGroup?: string;
   } | null = null;
 
   let pendingDuration = 0;
   let pendingDiscontinuity = false;
+  let pendingByteRange: HlsByteRange | undefined;
+  let lastByteRangeEnd = 0;
   let hasExtInf = false;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
     if (!line) continue;
+
+    if (line.startsWith('#EXT-X-MEDIA:')) {
+      const attrs = parseAttributes(line.slice(13));
+      if (
+        attrs['type']?.toUpperCase() === 'AUDIO' &&
+        attrs['group-id'] &&
+        attrs['uri']
+      ) {
+        const groupId = attrs['group-id'];
+        const resolved = resolveUrl(manifestUrl, attrs['uri']);
+        if (!audioGroups.has(groupId) || attrs['default']?.toUpperCase() === 'YES') {
+          audioGroups.set(groupId, resolved);
+        }
+      }
+      continue;
+    }
 
     if (line.startsWith('#EXT-X-STREAM-INF:')) {
       isMaster = true;
@@ -235,6 +284,7 @@ export function parseHlsManifest(content: string, manifestUrl: string): ParsedHl
         width,
         height,
         codecs: attrs['codecs'],
+        audioGroup: attrs['audio'],
       };
       continue;
     }
@@ -249,10 +299,38 @@ export function parseHlsManifest(content: string, manifestUrl: string): ParsedHl
       continue;
     }
 
+    if (line.startsWith('#EXT-X-KEY:')) {
+      const attrs = parseAttributes(line.slice(11));
+      const method = (attrs['method'] || 'NONE').toUpperCase();
+      if (method === 'NONE') {
+        currentKey = undefined;
+      } else {
+        currentKey = {
+          method,
+          uri: attrs['uri'] ? resolveUrl(manifestUrl, attrs['uri']) : undefined,
+          iv: attrs['iv'],
+        };
+      }
+      continue;
+    }
+
     if (line.startsWith('#EXT-X-MAP:')) {
       const attrs = parseAttributes(line.slice(11));
       if (attrs['uri']) {
         currentMapUri = resolveUrl(manifestUrl, attrs['uri']);
+        currentMapByteRange = attrs['byterange']
+          ? parseByteRangeValue(attrs['byterange'])
+          : undefined;
+      }
+      continue;
+    }
+
+    if (line.startsWith('#EXT-X-BYTERANGE:')) {
+      const parsedRange = parseByteRangeValue(line.slice(17));
+      if (parsedRange) {
+        const offset = parsedRange.offset ?? lastByteRangeEnd;
+        pendingByteRange = { length: parsedRange.length, offset };
+        lastByteRangeEnd = offset + parsedRange.length;
       }
       continue;
     }
@@ -289,6 +367,8 @@ export function parseHlsManifest(content: string, manifestUrl: string): ParsedHl
         width: pendingStreamInf.width,
         height: pendingStreamInf.height,
         codecs: pendingStreamInf.codecs,
+        audioGroup: pendingStreamInf.audioGroup,
+        audioUrl: pendingStreamInf.audioGroup ? audioGroups.get(pendingStreamInf.audioGroup) : undefined,
         label,
         url,
       });
@@ -303,10 +383,20 @@ export function parseHlsManifest(content: string, manifestUrl: string): ParsedHl
         sequence: mediaSequence + segments.length,
         discontinuity: pendingDiscontinuity,
         mapUri: currentMapUri,
+        mapByteRange: currentMapByteRange,
+        byteRange: pendingByteRange,
+        key: currentKey,
       });
       hasExtInf = false;
       pendingDuration = 0;
       pendingDiscontinuity = false;
+      pendingByteRange = undefined;
+    }
+  }
+
+  for (const lvl of levels) {
+    if (!lvl.audioUrl && lvl.audioGroup) {
+      lvl.audioUrl = audioGroups.get(lvl.audioGroup);
     }
   }
 

@@ -1,9 +1,14 @@
 import { render } from 'solid-js/web';
-import { registerSW } from 'virtual:pwa-register';
 import './styles/index.css';
 import App from './App';
 
-registerSW({ immediate: true });
+if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {
+      // Ignore service worker registration errors in unsupported/restricted contexts
+    });
+  });
+}
 
 const root = document.getElementById('root');
 if (root) {

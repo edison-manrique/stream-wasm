@@ -337,6 +337,7 @@
   border: 1px solid rgba(255, 255, 255, 0.18);
   background-color: rgba(17, 19, 24, 0.88);
   color: #ffffff;
+  color-scheme: dark;
   font-size: 12px;
   font-weight: 500;
 }

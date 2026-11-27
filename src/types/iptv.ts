@@ -49,6 +49,8 @@ export interface HlsQualityLevel {
   width?: number;
   height?: number;
   codecs?: string;
+  audioGroup?: string;
+  audioUrl?: string;
   label: string;
   url: string;
 }

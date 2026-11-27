@@ -31,11 +31,17 @@ export class MuxState {
   static seqNumber: u32 = 1;
   static initLen: i32 = 0;
   static mediaLen: i32 = 0;
+  static initBuilt: bool = false;
+  static initHasVideo: bool = false;
+  static initHasAudio: bool = false;
 
   static reset(): void {
     MuxState.seqNumber = 1;
     MuxState.initLen = 0;
     MuxState.mediaLen = 0;
+    MuxState.initBuilt = false;
+    MuxState.initHasVideo = false;
+    MuxState.initHasAudio = false;
   }
 }
 
@@ -266,7 +272,7 @@ function writeAudioTrak(base: usize, pos: i32): i32 {
   pos = wU16(base, pos, <u32>DemuxState.audioChannels);
   pos = wU16(base, pos, 16);
   pos = wZeros(base, pos, 4);
-  pos = wU32(base, pos, <u32>DemuxState.audioSampleRate << 16);
+  pos = wU32(base, pos, <u32>min(DemuxState.audioSampleRate, 65535) << 16);
 
   const esdsStart = pos;
   pos = beginBox(base, pos, 0x65, 0x73, 0x64, 0x73);
@@ -370,14 +376,17 @@ export function buildInitSegmentZeroAlloc(hasVideo: bool, hasAudio: bool): void 
   pos = endBox(base, moovStart, pos);
 
   DemuxState.initDirty = false;
+  MuxState.initBuilt = true;
+  MuxState.initHasVideo = hasVideo;
+  MuxState.initHasAudio = hasAudio;
   MuxState.initLen = pos;
 }
 
-export function buildMediaSegmentZeroAlloc(): void {
+export function buildMediaSegmentZeroAlloc(includeVideo: bool, includeAudio: bool): void {
   const vCount = DemuxState.videoSampleCount;
   const aCount = DemuxState.audioSampleCount;
-  const hasVideo = vCount > 0;
-  const hasAudio = aCount > 0;
+  const hasVideo = includeVideo && vCount > 0;
+  const hasAudio = includeAudio && aCount > 0;
   if (!hasVideo && !hasAudio) {
     MuxState.mediaLen = 0;
     return;
@@ -441,7 +450,8 @@ export function buildMediaSegmentZeroAlloc(): void {
       const isKey = load<u8>(V_KEY_PTR + <usize>i) != 0;
       const pts = load<u64>(V_PTS_PTR + (<usize>i << 3));
       const dts = load<u64>(V_DTS_PTR + (<usize>i << 3));
-      const cts = pts >= dts ? <u32>(pts - dts) : 0;
+      const rawCts = pts >= dts ? pts - dts : 0;
+      const cts: u32 = rawCts < 900000 ? <u32>rawCts : 0;
 
       pos = wU32(base, pos, dur);
       pos = wU32(base, pos, sz);

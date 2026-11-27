@@ -5,7 +5,16 @@ export { IntegratedHlsPlayer, toProxiedUrl } from './lib/hlsPlayer';
 export type { HlsPlayerCallbacks } from './lib/hlsPlayer';
 
 export { parseM3uPlaylist, parseHlsManifest, resolveUrl } from './lib/m3uParser';
-export type { ParsedM3uPlaylist, ParsedHlsManifest, HlsSegment } from './lib/m3uParser';
+export type {
+  ParsedM3uPlaylist,
+  ParsedHlsManifest,
+  HlsSegment,
+  HlsByteRange,
+  HlsKeyInfo,
+} from './lib/m3uParser';
+
+export { inspectMp4Init, resolveCmafCodecString, looksLikeMpegTs } from './lib/mp4Inspect';
+export type { Mp4InitInfo } from './lib/mp4Inspect';
 
 export {
   parseXmltv,
