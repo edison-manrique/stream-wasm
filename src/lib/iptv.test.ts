@@ -1195,4 +1195,116 @@ test('WASM Engine reports ERR_INPUT_TOO_LARGE, isolates spectrum buffer, and dec
   assert.equal(Math.round(id3Res.stats.firstPtsMs), Math.round(0x00FF0090 / 90));
 });
 
+test('WASM Engine splits Access Units across unaligned PES packets and split Annex-B start codes', async () => {
+  const wasmPath = path.resolve(process.cwd(), 'public/wasm/hls-engine.wasm');
+  const engine = await HlsWasmEngine.create(fs.readFileSync(wasmPath));
+
+  const buildExactTsPacket = (pid: number, pusi: boolean, payload: Uint8Array, continuity: number): Uint8Array => {
+    const pkt = new Uint8Array(188);
+    pkt[0] = 0x47;
+    pkt[1] = ((pusi ? 0x40 : 0x00) | ((pid >> 8) & 0x1F)) & 0xFF;
+    pkt[2] = pid & 0xFF;
+    const pad = 184 - payload.length;
+    if (pad <= 0) {
+      pkt[3] = 0x10 | (continuity & 0x0F);
+      pkt.set(payload.subarray(0, 184), 4);
+    } else if (pad === 1) {
+      pkt[3] = 0x30 | (continuity & 0x0F);
+      pkt[4] = 0; // 1 byte adaptation_field_length = 0
+      pkt.set(payload, 5);
+    } else {
+      pkt[3] = 0x30 | (continuity & 0x0F);
+      pkt[4] = pad - 1;
+      pkt[5] = 0x00;
+      pkt.fill(0xFF, 6, 4 + pad);
+      pkt.set(payload, 4 + pad);
+    }
+    return pkt;
+  };
+
+  const patPayload = new Uint8Array([
+    0x00, 0x00, 0xB0, 0x0D, 0x00, 0x01, 0xC1, 0x00, 0x00,
+    0x00, 0x01, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00,
+  ]);
+  const pmtPayload = new Uint8Array([
+    0x00, 0x02, 0xB0, 0x12, 0x00, 0x01, 0xC1, 0x00, 0x00,
+    0xE1, 0x00, 0xF0, 0x00,
+    0x1B, 0xE1, 0x00, 0xF0, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+  ]);
+
+  const sps = [0x67, 0x42, 0xE0, 0x1E, 0xDA, 0x02, 0x80, 0xBF, 0xE5, 0x84];
+  const pps = [0x68, 0xCE, 0x3C, 0x80];
+  const aud = [0x00, 0x00, 0x00, 0x01, 0x09, 0xF0];
+  const idrHead = [0x65, 0x88, 0x84, 0x21, 0xA0]; // 5 bytes
+  const idrTail = [0xAA, 0xBB, 0xCC]; // 3 bytes spilled into PES 1
+  const slice1Head = [0x41, 0x9A, 0x22, 0x33, 0x44, 0x55]; // 6 bytes
+  const slice1Tail = [0xDD, 0xEE]; // 2 bytes spilled into PES 2
+  const slice2 = [0x41, 0x9E, 0x77, 0x88, 0x99]; // 5 bytes
+
+  // PES 0 (pts=90000): AUD + SPS + PPS + IDR head (leaves tail for PES 1)
+  const pes0 = new Uint8Array([
+    0x00, 0x00, 0x01, 0xE0, 0x00, 0x00, 0x80, 0x80, 0x05,
+    ...encodePtsOrDtsBytes(90000n, 2),
+    ...aud,
+    0x00, 0x00, 0x00, 0x01, ...sps,
+    0x00, 0x00, 0x00, 0x01, ...pps,
+    0x00, 0x00, 0x00, 0x01, ...idrHead,
+  ]);
+
+  // PES 1 (pts=93000) split across two TS packets:
+  // TS pkt 1a (pusi=true): PES header + IDR tail + first 2 zero bytes of Frame 1 AUD start code (0x00, 0x00)
+  const pes1a = new Uint8Array([
+    0x00, 0x00, 0x01, 0xE0, 0x00, 0x00, 0x80, 0x80, 0x05,
+    ...encodePtsOrDtsBytes(93000n, 2),
+    ...idrTail,
+    0x00, 0x00,
+  ]);
+  // TS pkt 1b (pusi=false): remaining (0x00, 0x01, 0x09, 0xF0) + Slice 1 head
+  const pes1b = new Uint8Array([
+    0x00, 0x01, 0x09, 0xF0,
+    0x00, 0x00, 0x00, 0x01, ...slice1Head,
+  ]);
+
+  // PES 2 (pts=96000): Slice 1 tail + Frame 2 AUD + Slice 2
+  const pes2 = new Uint8Array([
+    0x00, 0x00, 0x01, 0xE0, 0x00, 0x00, 0x80, 0x80, 0x05,
+    ...encodePtsOrDtsBytes(96000n, 2),
+    ...slice1Tail,
+    ...aud,
+    0x00, 0x00, 0x00, 0x01, ...slice2,
+  ]);
+
+  const ts = new Uint8Array(188 * 6);
+  ts.set(buildExactTsPacket(0x0000, true, patPayload, 0), 0);
+  ts.set(buildExactTsPacket(0x1000, true, pmtPayload, 0), 188);
+  ts.set(buildExactTsPacket(0x0100, true, pes0, 0), 376);
+  ts.set(buildExactTsPacket(0x0100, true, pes1a, 1), 564);
+  ts.set(buildExactTsPacket(0x0100, false, pes1b, 2), 752);
+  ts.set(buildExactTsPacket(0x0100, true, pes2, 3), 940);
+
+  const res = engine.remuxTsSegment(ts);
+  assert.equal(res.hasOutput, true);
+  assert.equal(res.stats.errorFlags, 0);
+  assert.equal(readTfdt64(res.mediaSegment!), 90000n);
+
+  const media = res.mediaSegment!;
+  const trun = findFirstTrun(media);
+  assert.equal(trun.count, 3);
+
+  const dv = new DataView(media.buffer, media.byteOffset, media.byteLength);
+  const sz0 = dv.getUint32(trun.off + 20 + 4, false);
+  const sz1 = dv.getUint32(trun.off + 20 + 16 + 4, false);
+  const sz2 = dv.getUint32(trun.off + 20 + 32 + 4, false);
+  const dur0 = dv.getUint32(trun.off + 20, false);
+  const dur1 = dv.getUint32(trun.off + 20 + 16, false);
+
+  assert.equal(dur0, 3000);
+  assert.equal(dur1, 3000);
+  assert.equal(sz0, 4 + idrHead.length + idrTail.length);
+  assert.equal(sz1, 4 + slice1Head.length + slice1Tail.length);
+  assert.equal(sz2, 4 + slice2.length);
+});
+
+
 
