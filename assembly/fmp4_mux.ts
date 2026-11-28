@@ -3,14 +3,14 @@ import {
   A_DUR_PTR,
   A_PTS_PTR,
   A_SIZE_PTR,
+  ERR_MEDIA_OUT_OVERFLOW,
   INIT_OUT_PTR,
   MEDIA_OUT_CAP,
   MEDIA_OUT_PTR,
+  MOOF_RESERVE,
   PPS_BUF_PTR,
   SPS_BUF_PTR,
-  VIDEO_MDAT_PTR,
   V_DTS_PTR,
-  V_DUR_PTR,
   V_KEY_PTR,
   V_PTS_PTR,
   V_SIZE_PTR,
@@ -31,17 +31,21 @@ export class MuxState {
   static seqNumber: u32 = 1;
   static initLen: i32 = 0;
   static mediaLen: i32 = 0;
+  static mediaOffset: i32 = 0;
   static initBuilt: bool = false;
   static initHasVideo: bool = false;
   static initHasAudio: bool = false;
+  static trackAdded: bool = false;
 
   static reset(): void {
     MuxState.seqNumber = 1;
     MuxState.initLen = 0;
     MuxState.mediaLen = 0;
+    MuxState.mediaOffset = 0;
     MuxState.initBuilt = false;
     MuxState.initHasVideo = false;
     MuxState.initHasAudio = false;
+    MuxState.trackAdded = false;
   }
 }
 
@@ -61,7 +65,6 @@ function writeVideoTrak(base: usize, pos: i32): i32 {
   const trakStart = pos;
   pos = beginBox(base, pos, 0x74, 0x72, 0x61, 0x6B);
 
-  // tkhd
   const tkhdStart = pos;
   pos = beginBox(base, pos, 0x74, 0x6B, 0x68, 0x64);
   pos = wU32(base, pos, 0x00000007);
@@ -82,7 +85,6 @@ function writeVideoTrak(base: usize, pos: i32): i32 {
   pos = wU32(base, pos, <u32>SpsMetadata.height << 16);
   pos = endBox(base, tkhdStart, pos);
 
-  // mdia
   const mdiaStart = pos;
   pos = beginBox(base, pos, 0x6D, 0x64, 0x69, 0x61);
 
@@ -389,24 +391,11 @@ export function buildMediaSegmentZeroAlloc(includeVideo: bool, includeAudio: boo
   const hasAudio = includeAudio && aCount > 0;
   if (!hasVideo && !hasAudio) {
     MuxState.mediaLen = 0;
+    MuxState.mediaOffset = 0;
     return;
   }
 
-  // Calcular duraciones de video en el carril V_DUR_PTR
-  for (let i = 0; i < vCount; i++) {
-    let dur: u32 = DemuxState.lastVideoDur;
-    if (i + 1 < vCount) {
-      const curDts = load<u64>(V_DTS_PTR + (<usize>i << 3));
-      const nxtDts = load<u64>(V_DTS_PTR + (<usize>(i + 1) << 3));
-      const diff = nxtDts > curDts ? <u32>(nxtDts - curDts) : DemuxState.lastVideoDur;
-      dur = diff > 0 && diff < 90000 ? diff : DemuxState.lastVideoDur;
-      DemuxState.lastVideoDur = dur;
-    } else if (i > 0) {
-      dur = load<u32>(V_DUR_PTR + (<usize>(i - 1) << 2));
-    }
-    store<u32>(V_DUR_PTR + (<usize>i << 2), dur);
-  }
-
+  // Construimos moof en MEDIA_OUT_PTR + 0; video payload ya reside zero-copy en MEDIA_OUT_PTR + MOOF_RESERVE
   const base = MEDIA_OUT_PTR;
   let pos = 0;
   const moofStart = pos;
@@ -431,32 +420,50 @@ export function buildMediaSegmentZeroAlloc(includeVideo: bool, includeAudio: boo
     pos = wU32(base, pos, 1);
     pos = endBox(base, tfhdStart, pos);
 
+    const baseDts = load<u64>(V_DTS_PTR);
     const tfdtStart = pos;
     pos = beginBox(base, pos, 0x74, 0x66, 0x64, 0x74);
     pos = wU32(base, pos, 0x01000000);
-    pos = wU64(base, pos, load<u64>(V_DTS_PTR));
+    pos = wU64(base, pos, baseDts);
     pos = endBox(base, tfdtStart, pos);
 
+    // trun v1 (0x01000F01) permite sample_composition_time_offset i32 con signo (B-frames PTS < DTS)
     const trunStart = pos;
     pos = beginBox(base, pos, 0x74, 0x72, 0x75, 0x6E);
-    pos = wU32(base, pos, 0x00000F01);
+    pos = wU32(base, pos, 0x01000F01);
     pos = wU32(base, pos, <u32>vCount);
     videoDataOffsetPatch = pos;
     pos = wU32(base, pos, 0);
 
+    // Pase fusionado de duración + CTS sin deriva sobre cursorDts
+    let cursorDts: u64 = baseDts;
+    let lastDur: u32 = DemuxState.lastVideoDur;
     for (let i = 0; i < vCount; i++) {
-      const dur = load<u32>(V_DUR_PTR + (<usize>i << 2));
+      let dur: u32 = lastDur;
+      if (i + 1 < vCount) {
+        const nxtDts = load<u64>(V_DTS_PTR + (<usize>(i + 1) << 3));
+        if (nxtDts > cursorDts) {
+          const diff = nxtDts - cursorDts;
+          if (diff < 90000) {
+            dur = <u32>diff;
+            lastDur = dur;
+            DemuxState.lastVideoDur = dur;
+          }
+        }
+      }
+
       const sz = load<u32>(V_SIZE_PTR + (<usize>i << 2));
       const isKey = load<u8>(V_KEY_PTR + <usize>i) != 0;
       const pts = load<u64>(V_PTS_PTR + (<usize>i << 3));
-      const dts = load<u64>(V_DTS_PTR + (<usize>i << 3));
-      const rawCts = pts >= dts ? pts - dts : 0;
-      const cts: u32 = rawCts < 900000 ? <u32>rawCts : 0;
+      const rawCts: i64 = <i64>pts - <i64>cursorDts;
+      const cts: i32 = rawCts > -900000 && rawCts < 900000 ? <i32>rawCts : 0;
 
       pos = wU32(base, pos, dur);
       pos = wU32(base, pos, sz);
       pos = wU32(base, pos, isKey ? 0x02000000 : 0x01010000);
-      pos = wU32(base, pos, cts);
+      pos = wU32(base, pos, <u32>cts);
+
+      cursorDts += <u64>dur;
     }
 
     pos = endBox(base, trunStart, pos);
@@ -476,8 +483,9 @@ export function buildMediaSegmentZeroAlloc(includeVideo: bool, includeAudio: boo
     const tfdtStart = pos;
     pos = beginBox(base, pos, 0x74, 0x66, 0x64, 0x74);
     pos = wU32(base, pos, 0x01000000);
-    const firstAudioPts90k = load<u64>(A_PTS_PTR);
-    const baseAudioTime = (firstAudioPts90k * <u64>DemuxState.audioSampleRate) / 90000;
+    const baseAudioTime = DemuxState.hasAudioClock
+      ? DemuxState.firstAudioTimeSamples
+      : (load<u64>(A_PTS_PTR) * <u64>DemuxState.audioSampleRate) / 90000;
     pos = wU64(base, pos, baseAudioTime);
     pos = endBox(base, tfdtStart, pos);
 
@@ -502,6 +510,14 @@ export function buildMediaSegmentZeroAlloc(includeVideo: bool, includeAudio: boo
 
   const videoPayloadBytes = hasVideo ? DemuxState.videoMdatLen : 0;
   const audioPayloadBytes = hasAudio ? DemuxState.audioMdatLen : 0;
+  const payloadBytes = videoPayloadBytes + audioPayloadBytes;
+
+  if (moofSize + 8 > <i32>MOOF_RESERVE || <i32>MOOF_RESERVE + payloadBytes > <i32>MEDIA_OUT_CAP) {
+    DemuxState.errorFlags |= ERR_MEDIA_OUT_OVERFLOW;
+    MuxState.mediaLen = 0;
+    MuxState.mediaOffset = 0;
+    return;
+  }
 
   if (videoDataOffsetPatch >= 0) {
     patchU32(base, videoDataOffsetPatch, <u32>(moofSize + 8));
@@ -510,21 +526,23 @@ export function buildMediaSegmentZeroAlloc(includeVideo: bool, includeAudio: boo
     patchU32(base, audioDataOffsetPatch, <u32>(moofSize + 8 + videoPayloadBytes));
   }
 
-  const payloadBytes = videoPayloadBytes + audioPayloadBytes;
-  if (pos + 8 + payloadBytes > <i32>MEDIA_OUT_CAP) {
-    MuxState.mediaLen = 0;
-    return;
+  // Ensambla [moof][8B mdat hdr] justo antes de MOOF_RESERVE sin copiar video payload
+  const mdatHdrOff = <i32>MOOF_RESERVE - 8;
+  const finalMoofOff = mdatHdrOff - moofSize;
+  wU32(base, mdatHdrOff, <u32>(8 + payloadBytes));
+  wFourCC(base, mdatHdrOff + 4, 0x6D, 0x64, 0x61, 0x74);
+
+  if (hasAudio && audioPayloadBytes > 0) {
+    memory.copy(
+      base + MOOF_RESERVE + <usize>videoPayloadBytes,
+      AUDIO_MDAT_PTR,
+      <usize>audioPayloadBytes,
+    );
+  }
+  if (finalMoofOff > 0) {
+    memory.copy(base + <usize>finalMoofOff, base, <usize>moofSize);
   }
 
-  const mdatStart = pos;
-  pos = beginBox(base, pos, 0x6D, 0x64, 0x61, 0x74);
-  if (hasVideo) {
-    pos = wCopy(base, pos, VIDEO_MDAT_PTR, DemuxState.videoMdatLen);
-  }
-  if (hasAudio) {
-    pos = wCopy(base, pos, AUDIO_MDAT_PTR, DemuxState.audioMdatLen);
-  }
-  pos = endBox(base, mdatStart, pos);
-
-  MuxState.mediaLen = pos;
+  MuxState.mediaOffset = finalMoofOff;
+  MuxState.mediaLen = moofSize + 8 + payloadBytes;
 }

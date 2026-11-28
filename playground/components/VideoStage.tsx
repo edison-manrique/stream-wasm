@@ -222,62 +222,87 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
     window.addEventListener('keydown', onKeyDown);
     document.addEventListener('fullscreenchange', onFullscreenChange);
 
+    let lastSpectrumDrawAt = 0;
+
     const renderSpectrumFrame = (timeMs: number) => {
-      const canvas = spectrumCanvasRef;
-      if (canvas && isRadioView()) {
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          const active = status() === 'playing' && !isPaused();
-          const amp = active ? (isMuted() ? 0.55 : Math.max(0.35, volume())) : 0.08;
-          const phase = timeMs * 0.0045;
-          for (let i = 0; i < fftScratch.length; i++) {
-            if (active) {
-              const wave =
-                0.52 +
-                0.28 * Math.sin(phase + i * 0.37) +
-                0.2 * Math.cos(phase * 1.43 - i * 0.21);
-              fftScratch[i] = Math.max(12, Math.min(255, Math.round(wave * amp * 235)));
+      spectrumRaf = undefined;
+      if (!isRadioView() || document.hidden) return;
+
+      if (timeMs - lastSpectrumDrawAt >= 33) {
+        lastSpectrumDrawAt = timeMs;
+        const canvas = spectrumCanvasRef;
+        if (canvas) {
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            const active = status() === 'playing' && !isPaused();
+            const amp = active ? (isMuted() ? 0.55 : Math.max(0.35, volume())) : 0.08;
+            const phase = timeMs * 0.0045;
+            for (let i = 0; i < fftScratch.length; i++) {
+              if (active) {
+                const wave =
+                  0.52 +
+                  0.28 * Math.sin(phase + i * 0.37) +
+                  0.2 * Math.cos(phase * 1.43 - i * 0.21);
+                fftScratch[i] = Math.max(12, Math.min(255, Math.round(wave * amp * 235)));
+              } else {
+                fftScratch[i] = 18;
+              }
+            }
+
+            const wasm = player?.getWasmEngine();
+            const barCount = 32;
+            let bars: Float32Array;
+            if (wasm) {
+              bars = wasm.computeSpectrumBars(fftScratch, barCount, spectrumBarsScratch);
             } else {
-              fftScratch[i] = 18;
+              for (let b = 0; b < barCount; b++) {
+                spectrumBarsScratch[b] = fftScratch[b * 2] / 255;
+              }
+              bars = spectrumBarsScratch;
             }
-          }
 
-          const wasm = player?.getWasmEngine();
-          const barCount = 32;
-          let bars: Float32Array;
-          if (wasm) {
-            bars = wasm.computeSpectrumBars(fftScratch, barCount, spectrumBarsScratch);
-          } else {
-            for (let b = 0; b < barCount; b++) {
-              spectrumBarsScratch[b] = fftScratch[b * 2] / 255;
-            }
-            bars = spectrumBarsScratch;
-          }
-
-          const w = canvas.width;
-          const h = canvas.height;
-          ctx.clearRect(0, 0, w, h);
-          const gap = 4;
-          const barW = (w - gap * (barCount - 1)) / barCount;
-          for (let b = 0; b < barCount; b++) {
-            const norm = Math.max(0.08, Math.min(1, bars[b]));
-            const barH = Math.max(4, norm * (h - 6));
-            const x = b * (barW + gap);
-            const y = h - barH;
+            const w = canvas.width;
+            const h = canvas.height;
+            ctx.clearRect(0, 0, w, h);
+            const gap = 4;
+            const barW = (w - gap * (barCount - 1)) / barCount;
             ctx.fillStyle = active ? 'rgba(225, 29, 72, 0.85)' : 'rgba(255, 255, 255, 0.22)';
-            ctx.fillRect(x, y, barW, barH);
+            for (let b = 0; b < barCount; b++) {
+              const norm = Math.max(0.08, Math.min(1, bars[b]));
+              const barH = Math.max(4, norm * (h - 6));
+              const x = b * (barW + gap);
+              const y = h - barH;
+              ctx.fillRect(x, y, barW, barH);
+            }
           }
         }
       }
       spectrumRaf = requestAnimationFrame(renderSpectrumFrame);
     };
-    spectrumRaf = requestAnimationFrame(renderSpectrumFrame);
+
+    const syncSpectrumLoop = () => {
+      if (isRadioView() && !document.hidden) {
+        if (spectrumRaf === undefined) {
+          spectrumRaf = requestAnimationFrame(renderSpectrumFrame);
+        }
+      } else if (spectrumRaf !== undefined) {
+        cancelAnimationFrame(spectrumRaf);
+        spectrumRaf = undefined;
+      }
+    };
+
+    document.addEventListener('visibilitychange', syncSpectrumLoop);
+    createEffect(() => {
+      void isRadioView();
+      syncSpectrumLoop();
+    });
 
     onCleanup(() => {
       if (hideTimer) clearTimeout(hideTimer);
-      if (spectrumRaf) cancelAnimationFrame(spectrumRaf);
+      if (spectrumRaf !== undefined) cancelAnimationFrame(spectrumRaf);
       window.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('fullscreenchange', onFullscreenChange);
+      document.removeEventListener('visibilitychange', syncSpectrumLoop);
       videoRef?.removeEventListener('play', onPlay);
       videoRef?.removeEventListener('pause', onPause);
       videoRef?.removeEventListener('waiting', onWaiting);
@@ -499,6 +524,16 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
                 class={styles.spectrumCanvas}
                 data-testid="radio-spectrum"
               />
+              <Show when={status() === 'loading' || status() === 'buffering'}>
+                <div class={styles.radioStatusInline} role="status" aria-live="polite">
+                  <div class={styles.radioSpinner} aria-hidden="true" />
+                  <span>
+                    {status() === 'loading'
+                      ? `Conectando con ${ch().name}...`
+                      : 'Sincronizando audio en directo...'}
+                  </span>
+                </div>
+              </Show>
             </div>
           )}
         </Show>
@@ -529,15 +564,13 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
           )}
         </Show>
 
-        <Show when={status() === 'loading' || status() === 'buffering'}>
+        <Show when={!isRadioView() && (status() === 'loading' || status() === 'buffering')}>
           <div class={styles.centerOverlay} role="status" aria-live="polite">
             <div class={styles.spinner} aria-hidden="true" />
             <span class={styles.statusMessage}>
               {status() === 'loading'
                 ? `Conectando con ${props.channel?.name || 'el canal'}...`
-                : isRadioView()
-                  ? 'Sincronizando audio en directo...'
-                  : 'Sincronizando señal HLS...'}
+                : 'Sincronizando señal HLS...'}
             </span>
           </div>
         </Show>

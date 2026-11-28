@@ -16,8 +16,36 @@ const OUT_PACKETS = 36;
 const OUT_KEYFRAMES = 40;
 const OUT_AVC_CODEC = 44;
 const OUT_AUDIO_PROFILE = 48;
+const OUT_ERROR_FLAGS = 52;
 const OUT_LAST_PTS_MS = 56;
 const OUT_FIRST_PTS_MS = 64;
+const OUT_TRACK_FLAGS = 72;
+
+export enum WasmErrorFlag {
+  None = 0,
+  InputTooLarge = 1 << 0,
+  VideoPesOverflow = 1 << 1,
+  VideoMdatOverflow = 1 << 2,
+  AudioMdatOverflow = 1 << 3,
+  VideoSamplesOverflow = 1 << 4,
+  AudioSamplesOverflow = 1 << 5,
+  MediaOutOverflow = 1 << 6,
+  TsPacketLoss = 1 << 7,
+}
+
+export function decodeWasmErrorFlags(flags: number): string[] {
+  if (!flags) return [];
+  const warnings: string[] = [];
+  if (flags & WasmErrorFlag.InputTooLarge) warnings.push('Segmento supera capacidad máxima del Arena (16 MiB)');
+  if (flags & WasmErrorFlag.VideoPesOverflow) warnings.push('Desbordamiento de buffer PES de video (4 MiB)');
+  if (flags & WasmErrorFlag.VideoMdatOverflow) warnings.push('Desbordamiento de mdat de video');
+  if (flags & WasmErrorFlag.AudioMdatOverflow) warnings.push('Desbordamiento de mdat de audio (1 MiB)');
+  if (flags & WasmErrorFlag.VideoSamplesOverflow) warnings.push('Límite de muestras de video por segmento (2048)');
+  if (flags & WasmErrorFlag.AudioSamplesOverflow) warnings.push('Límite de muestras de audio por segmento (4096)');
+  if (flags & WasmErrorFlag.MediaOutOverflow) warnings.push('Segmento fMP4 excede MEDIA_OUT_CAP (16 MiB)');
+  if (flags & WasmErrorFlag.TsPacketLoss) warnings.push('Pérdida o discontinuidad de paquetes MPEG-TS');
+  return warnings;
+}
 
 export interface WasmRemuxStats {
   videoPid: number;
@@ -33,6 +61,9 @@ export interface WasmRemuxStats {
   avcCodecHex: string;
   audioProfile: number;
   throughputKbps: number;
+  errorFlags: number;
+  trackAdded: boolean;
+  warnings: string[];
 }
 
 export interface WasmRemuxResult {
@@ -49,6 +80,7 @@ interface HlsWasmExports extends WebAssembly.Exports {
   getParamOutPtr(): number;
   getInputPtr(): number;
   getMaxInputSize(): number;
+  getSpectrumInPtr(): number;
   getSpectrumOutPtr(): number;
   getInitSegmentPtr(): number;
   getInitSegmentLen(): number;
@@ -127,9 +159,9 @@ export class HlsWasmEngine {
   private readonly paramOutPtr: number;
   private readonly inputPtr: number;
   private readonly maxInputSize: number;
+  private readonly spectrumInPtr: number;
   private readonly spectrumOutPtr: number;
   private readonly initPtr: number;
-  private readonly mediaPtr: number;
 
   private cachedBuffer: ArrayBufferLike | null = null;
   private memU8!: Uint8Array;
@@ -141,9 +173,12 @@ export class HlsWasmEngine {
     this.paramOutPtr = this.exports.getParamOutPtr();
     this.inputPtr = this.exports.getInputPtr();
     this.maxInputSize = this.exports.getMaxInputSize();
+    this.spectrumInPtr =
+      typeof this.exports.getSpectrumInPtr === 'function'
+        ? this.exports.getSpectrumInPtr()
+        : this.inputPtr;
     this.spectrumOutPtr = this.exports.getSpectrumOutPtr();
     this.initPtr = this.exports.getInitSegmentPtr();
-    this.mediaPtr = this.exports.getMediaSegmentPtr();
     this.refreshViews();
   }
 
@@ -212,9 +247,13 @@ export class HlsWasmEngine {
 
   computeSpectrumBars(fftBins: Uint8Array, barCount = 32, out?: Float32Array): Float32Array {
     const bars = Math.max(1, Math.min(64, barCount));
-    const count = Math.min(fftBins.byteLength, this.maxInputSize);
+    const maxSpectrumBins = this.spectrumInPtr !== this.inputPtr ? 1024 : this.maxInputSize;
+    const count = Math.min(fftBins.byteLength, maxSpectrumBins);
     this.refreshViews();
-    this.memU8.set(count === fftBins.byteLength ? fftBins : fftBins.subarray(0, count), this.inputPtr);
+    this.memU8.set(
+      count === fftBins.byteLength ? fftBins : fftBins.subarray(0, count),
+      this.spectrumInPtr,
+    );
     this.exports.computeSpectrumBars(count, bars);
     const src = new Float32Array(this.cachedBuffer!, this.spectrumOutPtr, bars);
     if (out && out.length >= bars) {
@@ -233,11 +272,12 @@ export class HlsWasmEngine {
   }
 
   private remuxWithMode(bytes: Uint8Array, mode: 0 | 1): WasmRemuxResult {
-    this.validateInputLength(bytes.byteLength);
-
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     this.refreshViews();
-    this.memU8.set(bytes, this.inputPtr);
+
+    if (bytes.byteLength <= this.maxInputSize) {
+      this.memU8.set(bytes, this.inputPtr);
+    }
 
     this.memView.setInt32(this.paramInPtr + IN_BYTE_LENGTH, bytes.byteLength, true);
     this.memView.setInt32(this.paramInPtr + IN_MODE_FLAGS, mode, true);
@@ -256,9 +296,11 @@ export class HlsWasmEngine {
     const hasOutput = view.getInt32(base + OUT_HAS_OUTPUT, true) === 1 && produced === 1;
     const initLen = view.getInt32(base + OUT_INIT_LEN, true);
     const mediaLen = view.getInt32(base + OUT_MEDIA_LEN, true);
+    // getMediaSegmentPtr() es dinámico porque moof se ensambla justo antes de MOOF_RESERVE
+    const mediaPtr = this.exports.getMediaSegmentPtr();
 
     const initSegment = initLen > 0 ? mem.slice(this.initPtr, this.initPtr + initLen) : null;
-    const mediaSegment = hasOutput && mediaLen > 0 ? mem.slice(this.mediaPtr, this.mediaPtr + mediaLen) : null;
+    const mediaSegment = hasOutput && mediaLen > 0 ? mem.slice(mediaPtr, mediaPtr + mediaLen) : null;
 
     const videoPid = view.getInt32(base + OUT_VIDEO_PID, true);
     const audioPid = view.getInt32(base + OUT_AUDIO_PID, true);
@@ -270,8 +312,11 @@ export class HlsWasmEngine {
     const keyframeCount = view.getInt32(base + OUT_KEYFRAMES, true);
     const avcCode = view.getInt32(base + OUT_AVC_CODEC, true) >>> 0;
     const audioProfile = view.getInt32(base + OUT_AUDIO_PROFILE, true);
+    const errorFlags = view.getInt32(base + OUT_ERROR_FLAGS, true);
     const lastPtsMs = view.getFloat64(base + OUT_LAST_PTS_MS, true);
     const firstPtsMs = view.getFloat64(base + OUT_FIRST_PTS_MS, true);
+    const trackFlags = view.getInt32(base + OUT_TRACK_FLAGS, true);
+    const trackAdded = (trackFlags & 4) !== 0;
 
     const avcHex = (avcCode > 0 ? avcCode : 0x42e01e).toString(16).padStart(6, '0').toUpperCase();
     const hasVideoTrack = videoPid >= 0 && width > 0;
@@ -297,6 +342,9 @@ export class HlsWasmEngine {
         avcCodecHex: avcHex,
         audioProfile,
         throughputKbps: this.computeThroughputKbps(bytes.byteLength, elapsedMs),
+        errorFlags,
+        trackAdded,
+        warnings: decodeWasmErrorFlags(errorFlags),
       },
     };
   }

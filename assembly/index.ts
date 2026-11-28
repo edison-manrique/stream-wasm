@@ -3,6 +3,7 @@
 import {
   A_PTS_PTR,
   Arena,
+  ERR_INPUT_TOO_LARGE,
   INIT_OUT_PTR,
   IN_BYTE_LENGTH,
   IN_MODE_FLAGS,
@@ -12,6 +13,7 @@ import {
   OUT_AUDIO_PROFILE,
   OUT_AVC_CODEC,
   OUT_CHANNELS,
+  OUT_ERROR_FLAGS,
   OUT_FIRST_PTS_MS,
   OUT_HAS_OUTPUT,
   OUT_HEIGHT,
@@ -21,10 +23,13 @@ import {
   OUT_MEDIA_LEN,
   OUT_PACKETS,
   OUT_SAMPLE_RATE,
+  OUT_TRACK_FLAGS,
   OUT_VIDEO_PID,
   OUT_WIDTH,
   PARAM_IN_PTR,
   PARAM_OUT_PTR,
+  SPECTRUM_IN_PTR,
+  SPECTRUM_IN_SIZE,
   SPECTRUM_OUT_PTR,
   TS_INPUT_PTR,
   TS_INPUT_SIZE,
@@ -38,6 +43,7 @@ export function getParamInPtr(): usize { return PARAM_IN_PTR; }
 export function getParamOutPtr(): usize { return PARAM_OUT_PTR; }
 export function getInputPtr(): usize { return TS_INPUT_PTR; }
 export function getMaxInputSize(): i32 { return <i32>TS_INPUT_SIZE; }
+export function getSpectrumInPtr(): usize { return SPECTRUM_IN_PTR; }
 export function getSpectrumOutPtr(): usize { return SPECTRUM_OUT_PTR; }
 
 export function resetState(): void {
@@ -68,6 +74,7 @@ function finalizeRemux(): i32 {
   const hasAudio = DemuxState.audioSampleCount > 0;
 
   let initReady = false;
+  MuxState.trackAdded = false;
   if (!MuxState.initBuilt) {
     if (hasVideo || hasAudio) {
       buildInitSegmentZeroAlloc(hasVideo, hasAudio);
@@ -75,12 +82,14 @@ function finalizeRemux(): i32 {
       buildMediaSegmentZeroAlloc(MuxState.initHasVideo, MuxState.initHasAudio);
     } else {
       MuxState.mediaLen = 0;
+      MuxState.mediaOffset = 0;
     }
   } else {
     const nextHasVideo = MuxState.initHasVideo || hasVideo;
     const nextHasAudio = MuxState.initHasAudio || hasAudio;
     const trackAdded =
       (nextHasVideo != MuxState.initHasVideo) || (nextHasAudio != MuxState.initHasAudio);
+    MuxState.trackAdded = trackAdded;
     if ((DemuxState.initDirty || trackAdded) && (hasVideo || hasAudio)) {
       buildInitSegmentZeroAlloc(nextHasVideo, nextHasAudio);
       initReady = true;
@@ -103,6 +112,11 @@ function finalizeRemux(): i32 {
     firstPts90k = load<u64>(A_PTS_PTR);
   }
 
+  const trackFlags: i32 =
+    (MuxState.initHasVideo ? 1 : 0) |
+    (MuxState.initHasAudio ? 2 : 0) |
+    (MuxState.trackAdded ? 4 : 0);
+
   store<i32>(PARAM_OUT_PTR + OUT_HAS_OUTPUT, hasOutput);
   store<i32>(PARAM_OUT_PTR + OUT_INIT_LEN, initReady ? MuxState.initLen : 0);
   store<i32>(PARAM_OUT_PTR + OUT_MEDIA_LEN, MuxState.mediaLen);
@@ -116,8 +130,10 @@ function finalizeRemux(): i32 {
   store<i32>(PARAM_OUT_PTR + OUT_KEYFRAMES, DemuxState.keyframeCount);
   store<i32>(PARAM_OUT_PTR + OUT_AVC_CODEC, avcCode);
   store<i32>(PARAM_OUT_PTR + OUT_AUDIO_PROFILE, DemuxState.audioProfile);
+  store<i32>(PARAM_OUT_PTR + OUT_ERROR_FLAGS, DemuxState.errorFlags);
   store<f64>(PARAM_OUT_PTR + OUT_LAST_PTS_MS, <f64>DemuxState.lastPts90k / 90.0);
   store<f64>(PARAM_OUT_PTR + OUT_FIRST_PTS_MS, <f64>firstPts90k / 90.0);
+  store<i32>(PARAM_OUT_PTR + OUT_TRACK_FLAGS, trackFlags);
 
   return hasOutput;
 }
@@ -125,8 +141,16 @@ function finalizeRemux(): i32 {
 export function runRemuxFromParams(): i32 {
   const byteLength = load<i32>(PARAM_IN_PTR + IN_BYTE_LENGTH);
   const mode = load<i32>(PARAM_IN_PTR + IN_MODE_FLAGS);
+  DemuxState.errorFlags = 0;
+  MuxState.trackAdded = false;
+
   if (byteLength <= 0 || byteLength > <i32>TS_INPUT_SIZE) {
+    if (byteLength > <i32>TS_INPUT_SIZE) {
+      DemuxState.errorFlags |= ERR_INPUT_TOO_LARGE;
+    }
     store<i32>(PARAM_OUT_PTR + OUT_HAS_OUTPUT, 0);
+    store<i32>(PARAM_OUT_PTR + OUT_ERROR_FLAGS, DemuxState.errorFlags);
+    store<i32>(PARAM_OUT_PTR + OUT_TRACK_FLAGS, 0);
     return 0;
   }
 
@@ -151,22 +175,23 @@ export function remuxAacSegment(byteLength: i32): i32 {
   return runRemuxFromParams();
 }
 
-// Normaliza y suaviza barras de espectro de audio (en TS_INPUT_PTR como u8 FFT bins -> f32 en SPECTRUM_OUT_PTR)
+// Normaliza y suaviza barras de espectro de audio desde SPECTRUM_IN_PTR -> f32 en SPECTRUM_OUT_PTR
 export function computeSpectrumBars(fftBinCount: i32, outBarCount: i32): void {
   const bars = min(outBarCount, MAX_SPECTRUM_BINS);
-  if (bars <= 0 || fftBinCount <= 0) return;
-  const usableBins = max(1, (fftBinCount * 3) / 4);
+  const clampedCount = min(fftBinCount, <i32>SPECTRUM_IN_SIZE);
+  if (bars <= 0 || clampedCount <= 0) return;
+  const usableBins = max(1, (clampedCount * 3) / 4);
 
   for (let b = 0; b < bars; b++) {
     const startBin = (b * usableBins) / bars;
     const endBin = max(startBin + 1, ((b + 1) * usableBins) / bars);
-    let sum: f32 = 0.0;
+    let sumInt: u32 = 0;
     let count: i32 = 0;
-    for (let k = startBin; k < endBin && k < fftBinCount; k++) {
-      sum += <f32>load<u8>(TS_INPUT_PTR + <usize>k) / 255.0;
+    for (let k = startBin; k < endBin && k < clampedCount; k++) {
+      sumInt += <u32>load<u8>(SPECTRUM_IN_PTR + <usize>k);
       count++;
     }
-    const target: f32 = count > 0 ? sum / <f32>count : 0.0;
+    const target: f32 = count > 0 ? <f32>sumInt / (<f32>count * 255.0) : 0.0;
     const prev = load<f32>(SPECTRUM_OUT_PTR + (<usize>b << 2));
     // Suavizado temporal asimétrico (ataque rápido, caída suave)
     const smoothed: f32 = target > prev ? prev + (target - prev) * 0.55 : prev * 0.84 + target * 0.16;
@@ -176,5 +201,5 @@ export function computeSpectrumBars(fftBinCount: i32, outBarCount: i32): void {
 
 export function getInitSegmentPtr(): usize { return INIT_OUT_PTR; }
 export function getInitSegmentLen(): i32 { return load<i32>(PARAM_OUT_PTR + OUT_INIT_LEN); }
-export function getMediaSegmentPtr(): usize { return MEDIA_OUT_PTR; }
+export function getMediaSegmentPtr(): usize { return MEDIA_OUT_PTR + <usize>MuxState.mediaOffset; }
 export function getMediaSegmentLen(): i32 { return load<i32>(PARAM_OUT_PTR + OUT_MEDIA_LEN); }

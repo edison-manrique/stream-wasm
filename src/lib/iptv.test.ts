@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { HlsWasmEngine } from './hlsWasm';
+import { HlsWasmEngine, WasmErrorFlag } from './hlsWasm';
 import { parseHlsManifest, parseM3uPlaylist } from './m3uParser';
 import { getChannelNowNext, parseXmltv, parseXmltvTimestamp } from './epgParser';
 import {
@@ -841,4 +841,358 @@ test('WASM Engine reassembles >64 KiB video frames split across multiple PES pac
   const expectedIdrSampleSize = 4 + idrPart1.length + idrPart2.length;
   assert.equal(firstSampleSize, expectedIdrSampleSize, 'Reassembled IDR sample must retain all continuation bytes');
 });
+
+function encodePtsOrDtsBytes(ts33: bigint, markerTopNibble: number): number[] {
+  const v = ts33 & ((1n << 33n) - 1n);
+  const b0 = ((markerTopNibble & 0x0F) << 4) | (Number((v >> 30n) & 0x07n) << 1) | 0x01;
+  const b1 = Number((v >> 22n) & 0xFFn);
+  const b2 = (Number((v >> 15n) & 0x7Fn) << 1) | 0x01;
+  const b3 = Number((v >> 7n) & 0xFFn);
+  const b4 = (Number(v & 0x7Fn) << 1) | 0x01;
+  return [b0, b1, b2, b3, b4];
+}
+
+function mpeg2Crc32Js(bytes: Uint8Array): number {
+  let crc = 0xFFFFFFFF;
+  for (let i = 0; i < bytes.length; i++) {
+    crc ^= bytes[i] << 24;
+    for (let b = 0; b < 8; b++) {
+      crc = (crc & 0x80000000) !== 0 ? ((crc << 1) ^ 0x04C11DB7) >>> 0 : (crc << 1) >>> 0;
+    }
+  }
+  return crc >>> 0;
+}
+
+function readTfdt64(media: Uint8Array): bigint {
+  const dv = new DataView(media.buffer, media.byteOffset, media.byteLength);
+  const moofSize = dv.getUint32(0);
+  let p = 8;
+  while (p < moofSize) {
+    const bsz = dv.getUint32(p);
+    const bt = String.fromCharCode(media[p + 4], media[p + 5], media[p + 6], media[p + 7]);
+    if (bt === 'traf') {
+      let q = p + 8;
+      while (q < p + bsz) {
+        const csz = dv.getUint32(q);
+        const ct = String.fromCharCode(media[q + 4], media[q + 5], media[q + 6], media[q + 7]);
+        if (ct === 'tfdt') {
+          return dv.getBigUint64(q + 12, false);
+        }
+        q += csz;
+      }
+    }
+    p += bsz;
+  }
+  throw new Error('tfdt box not found');
+}
+
+function findFirstTrun(media: Uint8Array): { off: number; version: number; flags: number; count: number } {
+  const dv = new DataView(media.buffer, media.byteOffset, media.byteLength);
+  const moofSize = dv.getUint32(0);
+  let p = 8;
+  while (p < moofSize) {
+    const bsz = dv.getUint32(p);
+    const bt = String.fromCharCode(media[p + 4], media[p + 5], media[p + 6], media[p + 7]);
+    if (bt === 'traf') {
+      let q = p + 8;
+      while (q < p + bsz) {
+        const csz = dv.getUint32(q);
+        const ct = String.fromCharCode(media[q + 4], media[q + 5], media[q + 6], media[q + 7]);
+        if (ct === 'trun') {
+          const vf = dv.getUint32(q + 8, false);
+          return {
+            off: q,
+            version: (vf >>> 24) & 0xFF,
+            flags: vf & 0xFFFFFF,
+            count: dv.getUint32(q + 12, false),
+          };
+        }
+        q += csz;
+      }
+    }
+    p += bsz;
+  }
+  throw new Error('trun box not found');
+}
+
+test('WASM Engine handles 33-bit PTS/DTS wraparound without timeline reset to zero', async () => {
+  const wasmPath = path.resolve(process.cwd(), 'public/wasm/hls-engine.wasm');
+  const engine = await HlsWasmEngine.create(fs.readFileSync(wasmPath));
+
+  const patPayload = new Uint8Array([
+    0x00, 0x00, 0xB0, 0x0D, 0x00, 0x01, 0xC1, 0x00, 0x00,
+    0x00, 0x01, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00,
+  ]);
+  const pmtPayload = new Uint8Array([
+    0x00, 0x02, 0xB0, 0x12, 0x00, 0x01, 0xC1, 0x00, 0x00,
+    0xE1, 0x00, 0xF0, 0x00,
+    0x1B, 0xE1, 0x00, 0xF0, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+  ]);
+  const sps = [0x67, 0x42, 0xE0, 0x1E, 0xDA, 0x02, 0x80, 0xBF, 0xE5, 0x84];
+  const pps = [0x68, 0xCE, 0x3C, 0x80];
+  const idr = [0x65, 0x88, 0x84, 0x21, 0xA0];
+
+  const preWrapPts = (1n << 33n) - 3000n;
+  const postWrapPts = 6000n;
+
+  const buildSeg = (pts: bigint, cc: number) => {
+    const pes = new Uint8Array([
+      0x00, 0x00, 0x01, 0xE0, 0x00, 0x00, 0x80, 0x80, 0x05,
+      ...encodePtsOrDtsBytes(pts, 2),
+      0x00, 0x00, 0x00, 0x01, ...sps,
+      0x00, 0x00, 0x00, 0x01, ...pps,
+      0x00, 0x00, 0x00, 0x01, ...idr,
+    ]);
+    const out = new Uint8Array(188 * 3);
+    out.set(buildTsPacket(0x0000, true, patPayload, cc), 0);
+    out.set(buildTsPacket(0x1000, true, pmtPayload, cc), 188);
+    out.set(buildTsPacket(0x0100, true, pes, cc), 376);
+    return out;
+  };
+
+  const res1 = engine.remuxTsSegment(buildSeg(preWrapPts, 0));
+  assert.equal(res1.hasOutput, true);
+  assert.equal(readTfdt64(res1.mediaSegment!), preWrapPts);
+
+  const res2 = engine.remuxTsSegment(buildSeg(postWrapPts, 1));
+  assert.equal(res2.hasOutput, true);
+  assert.equal(readTfdt64(res2.mediaSegment!), (1n << 33n) + postWrapPts);
+});
+
+test('WASM Engine writes trun v1 signed CTS for B-frames and prevents clamped-DTS timeline drift', async () => {
+  const wasmPath = path.resolve(process.cwd(), 'public/wasm/hls-engine.wasm');
+  const engine = await HlsWasmEngine.create(fs.readFileSync(wasmPath));
+
+  const patPayload = new Uint8Array([
+    0x00, 0x00, 0xB0, 0x0D, 0x00, 0x01, 0xC1, 0x00, 0x00,
+    0x00, 0x01, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00,
+  ]);
+  const pmtPayload = new Uint8Array([
+    0x00, 0x02, 0xB0, 0x12, 0x00, 0x01, 0xC1, 0x00, 0x00,
+    0xE1, 0x00, 0xF0, 0x00,
+    0x1B, 0xE1, 0x00, 0xF0, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+  ]);
+  const sps = [0x67, 0x42, 0xE0, 0x1E, 0xDA, 0x02, 0x80, 0xBF, 0xE5, 0x84];
+  const pps = [0x68, 0xCE, 0x3C, 0x80];
+  const idr = [0x65, 0x88, 0x84, 0x21, 0xA0];
+  const pSlice = [0x41, 0x9A, 0x22, 0x33, 0x44];
+
+  // Frame 0: DTS=90000, PTS=96000; Frame 1: DTS=93000, PTS=90000 (CTS=-3000); Frame 2: DTS=93000 (clamped!), PTS=99000
+  const pes0 = new Uint8Array([
+    0x00, 0x00, 0x01, 0xE0, 0x00, 0x00, 0x80, 0xC0, 0x0A,
+    ...encodePtsOrDtsBytes(96000n, 3),
+    ...encodePtsOrDtsBytes(90000n, 1),
+    0x00, 0x00, 0x00, 0x01, ...sps,
+    0x00, 0x00, 0x00, 0x01, ...pps,
+    0x00, 0x00, 0x00, 0x01, ...idr,
+  ]);
+  const pes1 = new Uint8Array([
+    0x00, 0x00, 0x01, 0xE0, 0x00, 0x00, 0x80, 0xC0, 0x0A,
+    ...encodePtsOrDtsBytes(90000n, 3),
+    ...encodePtsOrDtsBytes(93000n, 1),
+    0x00, 0x00, 0x00, 0x01, ...pSlice,
+  ]);
+  const pes2 = new Uint8Array([
+    0x00, 0x00, 0x01, 0xE0, 0x00, 0x00, 0x80, 0xC0, 0x0A,
+    ...encodePtsOrDtsBytes(99000n, 3),
+    ...encodePtsOrDtsBytes(93000n, 1),
+    0x00, 0x00, 0x00, 0x01, ...pSlice,
+  ]);
+
+  const ts = new Uint8Array(188 * 5);
+  ts.set(buildTsPacket(0x0000, true, patPayload, 0), 0);
+  ts.set(buildTsPacket(0x1000, true, pmtPayload, 0), 188);
+  ts.set(buildTsPacket(0x0100, true, pes0, 0), 376);
+  ts.set(buildTsPacket(0x0100, true, pes1, 1), 564);
+  ts.set(buildTsPacket(0x0100, true, pes2, 2), 752);
+
+  const res = engine.remuxTsSegment(ts);
+  assert.equal(res.hasOutput, true);
+  const media = res.mediaSegment!;
+  const trun = findFirstTrun(media);
+  assert.equal(trun.version, 1);
+  assert.equal(trun.flags, 0x000F01);
+  assert.equal(trun.count, 3);
+
+  const dv = new DataView(media.buffer, media.byteOffset, media.byteLength);
+  // Entry layout: dur(4), size(4), flags(4), cts(4) starting at trun.off + 20
+  const cts0 = dv.getInt32(trun.off + 20 + 12, false);
+  const cts1 = dv.getInt32(trun.off + 20 + 16 + 12, false);
+  const dur2 = dv.getUint32(trun.off + 20 + 32, false);
+  const cts2 = dv.getInt32(trun.off + 20 + 32 + 12, false);
+  assert.equal(cts0, 6000);
+  assert.equal(cts1, -3000);
+  assert.equal(dur2, 3000);
+  assert.equal(cts2, 3000); // 99000 - (90000 + 3000 + 3000) = +3000, zero drift!
+});
+
+test('WASM Engine enforces Continuity Counter duplicate/loss checks and MPEG-2 PAT/PMT CRC32', async () => {
+  const wasmPath = path.resolve(process.cwd(), 'public/wasm/hls-engine.wasm');
+  const engine = await HlsWasmEngine.create(fs.readFileSync(wasmPath));
+
+  // Build valid MPEG-2 CRC32 PAT
+  const patBody = new Uint8Array([
+    0x00, 0xB0, 0x0D, 0x00, 0x01, 0xC1, 0x00, 0x00,
+    0x00, 0x01, 0xF0, 0x00,
+  ]);
+  const patCrc = mpeg2Crc32Js(patBody);
+  const badPatPayload = new Uint8Array(1 + patBody.length + 4);
+  badPatPayload[0] = 0x00;
+  badPatPayload.set(patBody, 1);
+  new DataView(badPatPayload.buffer).setUint32(1 + patBody.length, (patCrc ^ 0x12345678) >>> 0, false);
+
+  const validPatPayload = new Uint8Array(1 + patBody.length + 4);
+  validPatPayload[0] = 0x00;
+  validPatPayload.set(patBody, 1);
+  new DataView(validPatPayload.buffer).setUint32(1 + patBody.length, patCrc, false);
+
+  const pmtPayload = new Uint8Array([
+    0x00, 0x02, 0xB0, 0x12, 0x00, 0x01, 0xC1, 0x00, 0x00,
+    0xE1, 0x00, 0xF0, 0x00,
+    0x1B, 0xE1, 0x00, 0xF0, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+  ]);
+  const sps = [0x67, 0x42, 0xE0, 0x1E, 0xDA, 0x02, 0x80, 0xBF, 0xE5, 0x84];
+  const pps = [0x68, 0xCE, 0x3C, 0x80];
+  const idr = [0x65, 0x88, 0x84, 0x21, 0xA0];
+  const videoPes = new Uint8Array([
+    0x00, 0x00, 0x01, 0xE0, 0x00, 0x00, 0x80, 0x80, 0x05,
+    ...encodePtsOrDtsBytes(90000n, 2),
+    0x00, 0x00, 0x00, 0x01, ...sps,
+    0x00, 0x00, 0x00, 0x01, ...pps,
+    0x00, 0x00, 0x00, 0x01, ...idr,
+  ]);
+
+  // Corrupted non-zero PAT CRC32 must be rejected
+  const badTs = new Uint8Array(188 * 3);
+  badTs.set(buildTsPacket(0x0000, true, badPatPayload, 0), 0);
+  badTs.set(buildTsPacket(0x1000, true, pmtPayload, 0), 188);
+  badTs.set(buildTsPacket(0x0100, true, videoPes, 0), 376);
+  const badRes = engine.remuxTsSegment(badTs);
+  assert.equal(badRes.hasOutput, false);
+  assert.equal(badRes.stats.videoPid, -1);
+
+  const videoPes2 = new Uint8Array([
+    0x00, 0x00, 0x01, 0xE0, 0x00, 0x00, 0x80, 0x80, 0x05,
+    ...encodePtsOrDtsBytes(93000n, 2),
+    0x00, 0x00, 0x00, 0x01, ...idr,
+  ]);
+
+  // Valid MPEG-2 PAT CRC + duplicate video CC packet + CC gap packet
+  engine.reset();
+  const pktV0 = buildTsPacket(0x0100, true, videoPes, 0);
+  const pktV0Dup = buildTsPacket(0x0100, true, videoPes, 0);
+  const pktV2Gap = buildTsPacket(0x0100, true, videoPes2, 2);
+  const ccTs = new Uint8Array(188 * 5);
+  ccTs.set(buildTsPacket(0x0000, true, validPatPayload, 0), 0);
+  ccTs.set(buildTsPacket(0x1000, true, pmtPayload, 0), 188);
+  ccTs.set(pktV0, 376);
+  ccTs.set(pktV0Dup, 564); // duplicate CC=0 must be ignored
+  ccTs.set(pktV2Gap, 752); // jump 0 -> 2 flags TS packet loss
+  const ccRes = engine.remuxTsSegment(ccTs);
+  assert.equal(ccRes.hasOutput, true);
+  assert.ok((ccRes.stats.errorFlags & WasmErrorFlag.TsPacketLoss) !== 0);
+  assert.equal(ccRes.stats.keyframeCount, 2, 'Duplicate CC packet must be discarded (2 keyframes, not 3)');
+  const dvCc = new DataView(ccRes.mediaSegment!.buffer, ccRes.mediaSegment!.byteOffset, ccRes.mediaSegment!.byteLength);
+  const trunCc = findFirstTrun(ccRes.mediaSegment!);
+  const firstSampleSz = dvCc.getUint32(trunCc.off + 20 + 4, false);
+  const singlePacketIdrBytes = 4 + (184 - (videoPes.length - idr.length));
+  assert.equal(firstSampleSz, singlePacketIdrBytes, 'Duplicate CC packet bytes must not be concatenated into first sample');
+});
+
+test('WASM Engine keeps zero-drift 44.1 kHz audio clock and carries split ADTS frames across segments', async () => {
+  const wasmPath = path.resolve(process.cwd(), 'public/wasm/hls-engine.wasm');
+  const engine = await HlsWasmEngine.create(fs.readFileSync(wasmPath));
+
+  // ADTS AAC-LC 44.1 kHz (freqIdx=4 -> byte2=0x50) Stereo (2ch), frameLen=12 bytes
+  const adts44k = new Uint8Array([
+    0xFF, 0xF1, 0x50, 0x80, 0x01, 0x9F, 0xFC,
+    0x21, 0x10, 0x04, 0x60, 0x8C,
+  ]);
+
+  // Segment 1: 3 complete frames + first 5 bytes of a 4th split frame
+  const seg1 = new Uint8Array(adts44k.length * 3 + 5);
+  seg1.set(adts44k, 0);
+  seg1.set(adts44k, 12);
+  seg1.set(adts44k, 24);
+  seg1.set(adts44k.subarray(0, 5), 36);
+
+  // Segment 2: remaining 7 bytes of split frame + 2 complete frames
+  const seg2 = new Uint8Array(7 + adts44k.length * 2);
+  seg2.set(adts44k.subarray(5), 0);
+  seg2.set(adts44k, 7);
+  seg2.set(adts44k, 19);
+
+  const res1 = engine.remuxAacSegment(seg1);
+  assert.equal(res1.hasOutput, true);
+  assert.equal(res1.stats.sampleRate, 44100);
+  assert.equal(findFirstTrun(res1.mediaSegment!).count, 3);
+  assert.equal(readTfdt64(res1.mediaSegment!), 0n);
+
+  const res2 = engine.remuxAacSegment(seg2);
+  assert.equal(res2.hasOutput, true);
+  assert.equal(findFirstTrun(res2.mediaSegment!).count, 3, 'Carried split ADTS frame must combine with 2 full frames');
+  assert.equal(readTfdt64(res2.mediaSegment!), 3072n, 'Exact 3 * 1024 sample clock with zero integer-division drift');
+});
+
+test('WASM Engine reports ERR_INPUT_TOO_LARGE, isolates spectrum buffer, and decodes unsync ID3v2.4 PRIV strictly', async () => {
+  const wasmPath = path.resolve(process.cwd(), 'public/wasm/hls-engine.wasm');
+  const engine = await HlsWasmEngine.create(fs.readFileSync(wasmPath));
+
+  // Oversized input (> 16 MiB) reports InputTooLarge flag cleanly
+  const oversized = new Uint8Array(16 * 1024 * 1024 + 64);
+  const overflowRes = engine.remuxTsSegment(oversized);
+  assert.equal(overflowRes.hasOutput, false);
+  assert.ok((overflowRes.stats.errorFlags & WasmErrorFlag.InputTooLarge) !== 0);
+  assert.ok(overflowRes.stats.warnings.length > 0);
+
+  // Spectrum computation uses isolated SPECTRUM_IN_PTR without corrupting TS_INPUT_PTR
+  const tsBytes = buildSyntheticMpegTsSegment();
+  const expectedCrc = engine.crc32(tsBytes);
+  engine.computeSpectrumBars(new Uint8Array(64).fill(200), 16);
+  assert.equal(engine.crc32(tsBytes), expectedCrc);
+
+  // Unsynchronised ID3v2.4 PRIV: fake owner ignored, real Apple owner with 0xFF 0x00 decoded
+  engine.reset();
+  const fakeOwner = Buffer.from('com.other.streaming.fakeStreamTimestamp\0\0\0\0\0\0', 'ascii');
+  assert.equal(fakeOwner.length, 45);
+  const fakePriv = new Uint8Array(10 + 45 + 8);
+  fakePriv.set(Buffer.from('PRIV', 'ascii'), 0);
+  fakePriv[7] = 53;
+  fakePriv.set(fakeOwner, 10);
+  new DataView(fakePriv.buffer).setBigUint64(55, 180000n, false);
+
+  const realOwner = Buffer.from('com.apple.streaming.transportStreamTimestamp\0', 'ascii');
+  // Timestamp = 0x00000000_00FF0090n -> after unsync contains 0xFF 0x00 byte sequence -> encoded as 0xFF 0x00 0x00 0x90
+  const unsyncPrivBody = new Uint8Array([
+    ...realOwner,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x90,
+  ]);
+  const realPriv = new Uint8Array(10 + unsyncPrivBody.length);
+  realPriv.set(Buffer.from('PRIV', 'ascii'), 0);
+  realPriv[7] = unsyncPrivBody.length;
+  realPriv[9] = 0x02; // frame unsync flag
+  realPriv.set(unsyncPrivBody, 10);
+
+  const adtsFrame = new Uint8Array([
+    0xFF, 0xF1, 0x4C, 0x80, 0x01, 0x9F, 0xFC,
+    0x21, 0x10, 0x04, 0x60, 0x8C,
+  ]);
+  const id3Size = fakePriv.length + realPriv.length;
+  const seg = new Uint8Array(10 + id3Size + adtsFrame.length);
+  seg[0] = 0x49; seg[1] = 0x44; seg[2] = 0x33; seg[3] = 0x04;
+  seg[8] = (id3Size >> 7) & 0x7F;
+  seg[9] = id3Size & 0x7F;
+  seg.set(fakePriv, 10);
+  seg.set(realPriv, 10 + fakePriv.length);
+  seg.set(adtsFrame, 10 + id3Size);
+
+  const id3Res = engine.remuxAacSegment(seg);
+  assert.equal(id3Res.hasOutput, true);
+  // 0x00FF0090 (16711824) / 90 = 185686.9333 ms
+  assert.equal(Math.round(id3Res.stats.firstPtsMs), Math.round(0x00FF0090 / 90));
+});
+
 

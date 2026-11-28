@@ -22,6 +22,11 @@ declare namespace __AdaptedExports {
    */
   export function getMaxInputSize(): number;
   /**
+   * assembly/index/getSpectrumInPtr
+   * @returns `usize`
+   */
+  export function getSpectrumInPtr(): number;
+  /**
    * assembly/index/getSpectrumOutPtr
    * @returns `usize`
    */

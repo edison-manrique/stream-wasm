@@ -1,4 +1,4 @@
-import { HlsWasmEngine } from './hlsWasm';
+import { HlsWasmEngine, WasmErrorFlag } from './hlsWasm';
 import {
   parseHlsManifest,
   type HlsByteRange,
@@ -996,6 +996,7 @@ export class IntegratedHlsPlayer {
     allowChangeType: boolean,
     signal: AbortSignal,
     gen: number,
+    trackAdded = false,
   ): Promise<void> {
     if (track.kind === 'audio' && !track.hasAppended && this.firstVideoReadyPromise) {
       const waitTimeout = new Promise<void>((resolve) => setTimeout(resolve, 5000));
@@ -1003,7 +1004,7 @@ export class IntegratedHlsPlayer {
       if (this.isStale(gen, signal) || track.failed || this.video.error !== null) return;
     }
 
-    await this.ensureTrackSourceBuffer(track, codecString, signal, gen, allowChangeType);
+    await this.ensureTrackSourceBuffer(track, codecString, signal, gen, allowChangeType, trackAdded);
     const sb = track.sourceBuffer;
     if (!sb || this.isStale(gen, signal) || this.video.error !== null) return;
 
@@ -1068,6 +1069,10 @@ export class IntegratedHlsPlayer {
     }
 
     const remuxed = engine.remuxTsSegment(tsBytes);
+    const overflowMask = remuxed.stats.errorFlags & ~WasmErrorFlag.TsPacketLoss;
+    if (overflowMask !== 0 && remuxed.stats.warnings.length > 0) {
+      console.warn('[stream-wasm]', remuxed.stats.warnings.join('; '));
+    }
     if (!remuxed.hasOutput || !remuxed.mediaSegment) {
       return false;
     }
@@ -1097,6 +1102,7 @@ export class IntegratedHlsPlayer {
       Boolean(remuxed.initSegment),
       signal,
       gen,
+      remuxed.stats.trackAdded,
     );
     if (remuxed.initSegment) {
       await this.appendToTrackBuffer(track, remuxed.initSegment, signal, gen);
@@ -1433,33 +1439,80 @@ export class IntegratedHlsPlayer {
     signal: AbortSignal,
     gen: number,
     allowChangeType = false,
+    trackAdded = false,
   ): Promise<void> {
     if (this.isStale(gen, signal) || this.video.error !== null) return;
     if (!this.mediaSource || this.mediaSource.readyState !== 'open') return;
 
     if (track.sourceBuffer) {
-      if (
+      const needsTypeUpdate =
         allowChangeType &&
-        codecString &&
-        codecString.toLowerCase() !== track.currentCodecString.toLowerCase() &&
-        MediaSource.isTypeSupported(codecString) &&
-        typeof (track.sourceBuffer as SourceBuffer & { changeType?: (t: string) => void }).changeType === 'function'
-      ) {
-        const sb = track.sourceBuffer as SourceBuffer & { changeType: (t: string) => void };
+        Boolean(codecString) &&
+        codecString.toLowerCase() !== track.currentCodecString.toLowerCase();
+
+      if (needsTypeUpdate || trackAdded) {
+        const sb = track.sourceBuffer as SourceBuffer & { changeType?: (t: string) => void };
         if (sb.updating) {
           await new Promise<void>((resolve) => {
             sb.addEventListener('updateend', () => resolve(), { once: true });
           });
         }
         if (this.isStale(gen, signal) || sb !== track.sourceBuffer || this.video.error !== null) return;
-        try {
-          sb.changeType(codecString);
-          track.currentCodecString = codecString;
-        } catch {
-          // Keep existing SourceBuffer type if changeType is rejected
+
+        let changed = false;
+        if (
+          codecString &&
+          MediaSource.isTypeSupported(codecString) &&
+          typeof sb.changeType === 'function'
+        ) {
+          try {
+            sb.changeType(codecString);
+            track.currentCodecString = codecString;
+            changed = true;
+          } catch {
+            changed = false;
+          }
         }
+
+        // Si el navegador rechaza changeType (ej. audio/mp4 -> video/mp4 al aparecer pista nueva), recrear SourceBuffer/MediaSource
+        if (!changed && (trackAdded || needsTypeUpdate)) {
+          const prevContainer = track.currentCodecString.split(';')[0].trim().toLowerCase();
+          const nextContainer = codecString.split(';')[0].trim().toLowerCase();
+          if (trackAdded || (nextContainer && prevContainer && prevContainer !== nextContainer)) {
+            let recreated = false;
+            if (this.mediaSource && this.mediaSource.readyState === 'open') {
+              try {
+                this.mediaSource.removeSourceBuffer(sb);
+                track.sourceBuffer = null;
+                const nextChosen = MediaSource.isTypeSupported(codecString)
+                  ? codecString
+                  : track.currentCodecString;
+                track.currentCodecString = nextChosen;
+                track.sourceBuffer = this.mediaSource.addSourceBuffer(nextChosen);
+                track.hasAppended = false;
+                recreated = true;
+              } catch {
+                track.sourceBuffer = null;
+              }
+            }
+            if (!recreated) {
+              await this.initMediaSource(signal, gen);
+              if (this.isStale(gen, signal) || !this.mediaSource || this.mediaSource.readyState !== 'open') {
+                return;
+              }
+              track.sourceBuffer = null;
+              track.hasAppended = false;
+              this.hasSeekedInitial = false;
+            } else {
+              return;
+            }
+          }
+        } else {
+          return;
+        }
+      } else {
+        return;
       }
-      return;
     }
 
     const candidates =

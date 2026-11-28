@@ -1,4 +1,4 @@
-export { HlsWasmEngine } from './lib/hlsWasm';
+export { HlsWasmEngine, WasmErrorFlag, decodeWasmErrorFlags } from './lib/hlsWasm';
 export type { WasmRemuxResult, WasmRemuxStats } from './lib/hlsWasm';
 
 export { IntegratedHlsPlayer, toProxiedUrl } from './lib/hlsPlayer';

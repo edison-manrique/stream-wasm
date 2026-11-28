@@ -14,6 +14,10 @@ export async function instantiate(module, imports = {}) {
       // assembly/index/getInputPtr() => usize
       return exports.getInputPtr() >>> 0;
     },
+    getSpectrumInPtr() {
+      // assembly/index/getSpectrumInPtr() => usize
+      return exports.getSpectrumInPtr() >>> 0;
+    },
     getSpectrumOutPtr() {
       // assembly/index/getSpectrumOutPtr() => usize
       return exports.getSpectrumOutPtr() >>> 0;

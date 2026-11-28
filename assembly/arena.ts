@@ -11,9 +11,10 @@
  *   3) SCRATCH_WORK   Arena bump save/restore para RBSP/headers (32 KiB)
  *   4) CRC32_TABLE    Tabla IEEE CRC32 precomputada (1 KiB)
  *   5) TS_INPUT       Buffer de entrada MPEG-TS / AAC ADTS (16 MiB)
- *   6) DEMUX_SOA      PES Video/Audio + SPS/PPS + Carriles SoA de muestras
- *   7) MDAT_STAGE     Payloads AVCC Video (12 MiB) + AAC Audio (1 MiB)
- *   8) FMP4_OUT       Segmento Init ftyp+moov (8 KiB) + Media moof+mdat (16 MiB)
+ *   6) DEMUX_SOA      PES Video/Audio + SPS/PPS + ADTS carry + Carriles SoA
+ *   7) SPECTRUM_IO    Buffer dedicado para bins FFT (1 KiB) + salida f32 (256 B)
+ *   8) AUDIO_MDAT     Staging de frames AAC crudos (1 MiB)
+ *   9) FMP4_OUT       Init ftyp+moov (8 KiB) + Media zero-copy [moof][mdat] (16 MiB)
  */
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -23,8 +24,10 @@
 export const MAX_VIDEO_SAMPLES: i32 = 2048;
 export const MAX_AUDIO_SAMPLES: i32 = 4096;
 export const MAX_SPECTRUM_BINS: i32 = 64;
+export const SPECTRUM_IN_SIZE: usize = 1024;       // 1 KiB FFT input aislado de TS_INPUT
 export const MAX_SPS_PPS_BYTES: usize = 256;
 export const VIDEO_HDR_BUF_SIZE: usize = 320;
+export const ADTS_CARRY_SIZE: usize = 8192;        // 8 KiB remanente ADTS entre segmentos
 
 export const PARAM_IN_SIZE: usize = 1024;          // 1 KiB
 export const PARAM_OUT_SIZE: usize = 1024;         // 1 KiB
@@ -35,11 +38,11 @@ export const TS_INPUT_SIZE: usize = 16777216;      // 16 MiB max segment input
 export const VIDEO_PES_SIZE: usize = 4194304;      // 4 MiB PES reassembly
 export const AUDIO_PES_SIZE: usize = 262144;       // 256 KiB PES reassembly
 
-// Video SoA: u64 pts + u64 dts + i32 off + i32 size + u32 dur + u8 key
+// Video SoA: u64 pts + u64 dts + i32 off + i32 size + u8 key (sin V_DUR: pase fusionado en trun)
 export const V_U64_BYTES: usize = (<usize>MAX_VIDEO_SAMPLES) << 3;
 export const V_U32_BYTES: usize = (<usize>MAX_VIDEO_SAMPLES) << 2;
 export const V_U8_BYTES: usize = <usize>MAX_VIDEO_SAMPLES;
-export const VIDEO_SOA_SIZE: usize = V_U64_BYTES * 2 + V_U32_BYTES * 3 + V_U8_BYTES;
+export const VIDEO_SOA_SIZE: usize = V_U64_BYTES * 2 + V_U32_BYTES * 2 + V_U8_BYTES;
 
 // Audio SoA: u64 pts + i32 off + i32 size + u32 dur
 export const A_U64_BYTES: usize = (<usize>MAX_AUDIO_SAMPLES) << 3;
@@ -48,22 +51,24 @@ export const AUDIO_SOA_SIZE: usize = A_U64_BYTES + A_U32_BYTES * 3;
 
 export const SPECTRUM_OUT_SIZE: usize = (<usize>MAX_SPECTRUM_BINS) << 2; // 256 B f32
 
-export const VIDEO_MDAT_CAP: usize = 12582912;     // 12 MiB
-export const AUDIO_MDAT_CAP: usize = 1048576;      // 1 MiB
-
+export const MOOF_RESERVE: usize = 81920;          // 80 KiB reservados para moof + 8B header mdat
 export const INIT_OUT_CAP: usize = 8192;           // 8 KiB
 export const MEDIA_OUT_CAP: usize = 16777216;      // 16 MiB
+export const VIDEO_MDAT_CAP: usize = MEDIA_OUT_CAP - MOOF_RESERVE; // escritura zero-copy directa
+export const AUDIO_MDAT_CAP: usize = 1048576;      // 1 MiB
 
 export const DEMUX_STATE_SIZE: usize =
   VIDEO_PES_SIZE +
   AUDIO_PES_SIZE +
   MAX_SPS_PPS_BYTES * 2 +
   VIDEO_HDR_BUF_SIZE +
+  ADTS_CARRY_SIZE +
   VIDEO_SOA_SIZE +
   AUDIO_SOA_SIZE +
+  SPECTRUM_IN_SIZE +
   SPECTRUM_OUT_SIZE;
 
-export const MDAT_STAGE_SIZE: usize = VIDEO_MDAT_CAP + AUDIO_MDAT_CAP;
+export const MDAT_STAGE_SIZE: usize = AUDIO_MDAT_CAP;
 export const FMP4_OUT_SIZE: usize = INIT_OUT_CAP + MEDIA_OUT_CAP;
 
 export const TOTAL_ARENA_SIZE: usize =
@@ -97,14 +102,14 @@ export const AUDIO_PES_PTR: usize = VIDEO_PES_PTR + VIDEO_PES_SIZE;
 export const SPS_BUF_PTR: usize = AUDIO_PES_PTR + AUDIO_PES_SIZE;
 export const PPS_BUF_PTR: usize = SPS_BUF_PTR + MAX_SPS_PPS_BYTES;
 export const VIDEO_HDR_BUF_PTR: usize = PPS_BUF_PTR + MAX_SPS_PPS_BYTES;
+export const ADTS_CARRY_PTR: usize = VIDEO_HDR_BUF_PTR + VIDEO_HDR_BUF_SIZE;
 
 // Carriles SoA de muestras de video
-export const V_PTS_PTR: usize = VIDEO_HDR_BUF_PTR + VIDEO_HDR_BUF_SIZE;
+export const V_PTS_PTR: usize = ADTS_CARRY_PTR + ADTS_CARRY_SIZE;
 export const V_DTS_PTR: usize = V_PTS_PTR + V_U64_BYTES;
 export const V_OFF_PTR: usize = V_DTS_PTR + V_U64_BYTES;
 export const V_SIZE_PTR: usize = V_OFF_PTR + V_U32_BYTES;
-export const V_DUR_PTR: usize = V_SIZE_PTR + V_U32_BYTES;
-export const V_KEY_PTR: usize = V_DUR_PTR + V_U32_BYTES;
+export const V_KEY_PTR: usize = V_SIZE_PTR + V_U32_BYTES;
 
 // Carriles SoA de muestras de audio
 export const A_PTS_PTR: usize = V_KEY_PTR + V_U8_BYTES;
@@ -112,18 +117,17 @@ export const A_OFF_PTR: usize = A_PTS_PTR + A_U64_BYTES;
 export const A_SIZE_PTR: usize = A_OFF_PTR + A_U32_BYTES;
 export const A_DUR_PTR: usize = A_SIZE_PTR + A_U32_BYTES;
 
-// Buffer de espectro de audio (64 x f32)
-export const SPECTRUM_OUT_PTR: usize = A_DUR_PTR + A_U32_BYTES;
+// Buffers dedicados para análisis de espectro de audio
+export const SPECTRUM_IN_PTR: usize = A_DUR_PTR + A_U32_BYTES;
+export const SPECTRUM_OUT_PTR: usize = SPECTRUM_IN_PTR + SPECTRUM_IN_SIZE;
 
-// Buffers de staging MDAT y salida fMP4
-export const VIDEO_MDAT_PTR: usize = SPECTRUM_OUT_PTR + SPECTRUM_OUT_SIZE;
-export const AUDIO_MDAT_PTR: usize = VIDEO_MDAT_PTR + VIDEO_MDAT_CAP;
-
+// Staging de audio y salida fMP4 zero-copy
+export const AUDIO_MDAT_PTR: usize = SPECTRUM_OUT_PTR + SPECTRUM_OUT_SIZE;
 export const INIT_OUT_PTR: usize = AUDIO_MDAT_PTR + AUDIO_MDAT_CAP;
 export const MEDIA_OUT_PTR: usize = INIT_OUT_PTR + INIT_OUT_CAP;
 
 // ═══════════════════════════════════════════════════════════════════════════
-// OFFSETS DE PARAM_IN & PARAM_OUT
+// OFFSETS DE PARAM_IN & PARAM_OUT & CÓDIGOS DE ERROR
 // ═══════════════════════════════════════════════════════════════════════════
 
 export const IN_BYTE_LENGTH: usize = 0;        // i32: bytes válidos en TS_INPUT_PTR
@@ -142,8 +146,19 @@ export const OUT_PACKETS: usize = 36;          // i32: paquetes TS procesados
 export const OUT_KEYFRAMES: usize = 40;        // i32: IDR frames en segmento
 export const OUT_AVC_CODEC: usize = 44;        // i32: (profile<<16)|(compat<<8)|level
 export const OUT_AUDIO_PROFILE: usize = 48;    // i32: AAC Audio Object Type
+export const OUT_ERROR_FLAGS: usize = 52;      // i32: bitmask de errores/advertencias
 export const OUT_LAST_PTS_MS: usize = 56;      // f64: último PTS en ms (8B aligned)
 export const OUT_FIRST_PTS_MS: usize = 64;     // f64: primer tfdt del segmento en ms (8B aligned)
+export const OUT_TRACK_FLAGS: usize = 72;      // i32: bit0=video, bit1=audio, bit2=trackAdded
+
+export const ERR_INPUT_TOO_LARGE: i32 = 1 << 0;
+export const ERR_VIDEO_PES_OVERFLOW: i32 = 1 << 1;
+export const ERR_VIDEO_MDAT_OVERFLOW: i32 = 1 << 2;
+export const ERR_AUDIO_MDAT_OVERFLOW: i32 = 1 << 3;
+export const ERR_VIDEO_SAMPLES_OVERFLOW: i32 = 1 << 4;
+export const ERR_AUDIO_SAMPLES_OVERFLOW: i32 = 1 << 5;
+export const ERR_MEDIA_OUT_OVERFLOW: i32 = 1 << 6;
+export const ERR_TS_PACKET_LOSS: i32 = 1 << 7;
 
 // ═══════════════════════════════════════════════════════════════════════════
 // UTILIDADES DE ALINEACIÓN Y ARENA BUMP (SCRATCH_WORK)
@@ -213,7 +228,7 @@ export class Arena {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// CURSOR ZERO-ALLOC PARA ESCRITURA EN BUFFERS ESTÁTICOS DEL ARENA
+// CURSOR ZERO-ALLOC PARA ESCRITURA EN BUFFERS ESTÁTICOS DEL ARENA (bswap nativo)
 // ═══════════════════════════════════════════════════════════════════════════
 
 // @ts-ignore
@@ -226,9 +241,7 @@ export function wU8(base: usize, pos: i32, v: u32): i32 {
 // @ts-ignore
 @inline
 export function wU16(base: usize, pos: i32, v: u32): i32 {
-  const p = base + <usize>pos;
-  store<u8>(p, <u8>((v >> 8) & 0xFF));
-  store<u8>(p + 1, <u8>(v & 0xFF));
+  store<u16>(base + <usize>pos, bswap<u16>(<u16>(v & 0xFFFF)));
   return pos + 2;
 }
 
@@ -236,8 +249,7 @@ export function wU16(base: usize, pos: i32, v: u32): i32 {
 @inline
 export function wU24(base: usize, pos: i32, v: u32): i32 {
   const p = base + <usize>pos;
-  store<u8>(p, <u8>((v >> 16) & 0xFF));
-  store<u8>(p + 1, <u8>((v >> 8) & 0xFF));
+  store<u16>(p, bswap<u16>(<u16>((v >> 8) & 0xFFFF)));
   store<u8>(p + 2, <u8>(v & 0xFF));
   return pos + 3;
 }
@@ -245,19 +257,15 @@ export function wU24(base: usize, pos: i32, v: u32): i32 {
 // @ts-ignore
 @inline
 export function wU32(base: usize, pos: i32, v: u32): i32 {
-  const p = base + <usize>pos;
-  store<u8>(p, <u8>((v >> 24) & 0xFF));
-  store<u8>(p + 1, <u8>((v >> 16) & 0xFF));
-  store<u8>(p + 2, <u8>((v >> 8) & 0xFF));
-  store<u8>(p + 3, <u8>(v & 0xFF));
+  store<u32>(base + <usize>pos, bswap<u32>(v));
   return pos + 4;
 }
 
 // @ts-ignore
 @inline
 export function wU64(base: usize, pos: i32, v: u64): i32 {
-  pos = wU32(base, pos, <u32>((v >> 32) & 0xFFFFFFFF));
-  return wU32(base, pos, <u32>(v & 0xFFFFFFFF));
+  store<u64>(base + <usize>pos, bswap<u64>(v));
+  return pos + 8;
 }
 
 // @ts-ignore
@@ -290,9 +298,5 @@ export function wCopy(base: usize, pos: i32, srcPtr: usize, len: i32): i32 {
 // @ts-ignore
 @inline
 export function patchU32(base: usize, offset: i32, v: u32): void {
-  const p = base + <usize>offset;
-  store<u8>(p, <u8>((v >> 24) & 0xFF));
-  store<u8>(p + 1, <u8>((v >> 16) & 0xFF));
-  store<u8>(p + 2, <u8>((v >> 8) & 0xFF));
-  store<u8>(p + 3, <u8>(v & 0xFF));
+  store<u32>(base + <usize>offset, bswap<u32>(v));
 }

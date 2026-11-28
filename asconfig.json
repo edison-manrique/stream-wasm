@@ -20,8 +20,8 @@
     "bindings": "raw",
     "enable": ["simd"],
     "runtime": "stub",
-    "initialMemory": 792,
-    "maximumMemory": 792,
+    "initialMemory": 604,
+    "maximumMemory": 604,
     "exportRuntime": false
   }
 }
