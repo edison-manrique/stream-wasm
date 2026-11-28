@@ -43,6 +43,14 @@
  (global $assembly/ts_demux/DemuxState.audioSampleCount (mut i32) (i32.const 0))
  (global $assembly/ts_demux/DemuxState.videoMdatLen (mut i32) (i32.const 0))
  (global $assembly/ts_demux/DemuxState.audioMdatLen (mut i32) (i32.const 0))
+ (global $assembly/ts_demux/DemuxState.curAuActive (mut i32) (i32.const 0))
+ (global $assembly/ts_demux/DemuxState.curAuHasPts (mut i32) (i32.const 0))
+ (global $assembly/ts_demux/DemuxState.curAuHasDts (mut i32) (i32.const 0))
+ (global $assembly/ts_demux/DemuxState.curAuPts90k (mut i64) (i64.const 0))
+ (global $assembly/ts_demux/DemuxState.curAuDts90k (mut i64) (i64.const 0))
+ (global $assembly/ts_demux/DemuxState.collectingVideoHdr (mut i32) (i32.const 0))
+ (global $assembly/ts_demux/DemuxState.videoHdrLen (mut i32) (i32.const 0))
+ (global $assembly/ts_demux/DemuxState.videoHdrTarget (mut i32) (i32.const 9))
  (global $assembly/fmp4_mux/MuxState.seqNumber (mut i32) (i32.const 1))
  (global $assembly/fmp4_mux/MuxState.initLen (mut i32) (i32.const 0))
  (global $assembly/fmp4_mux/MuxState.mediaLen (mut i32) (i32.const 0))
@@ -232,6 +240,354 @@
   select
   i32.mul
  )
+ (func $assembly/ts_demux/commitVideoPesHeader
+  (local $0 i32)
+  (local $1 i32)
+  (local $2 i32)
+  (local $3 i64)
+  (local $4 i64)
+  (local $5 i32)
+  (local $6 i32)
+  (local $7 i32)
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.collectingVideoHdr
+  global.get $assembly/ts_demux/DemuxState.videoHdrLen
+  local.set $1
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.videoHdrLen
+  i32.const 9
+  global.set $assembly/ts_demux/DemuxState.videoHdrTarget
+  local.get $1
+  i32.const 9
+  i32.lt_s
+  if
+   return
+  end
+  i32.const 21271040
+  i32.load8_u
+  if (result i32)
+   i32.const 1
+  else
+   i32.const 21271041
+   i32.load8_u
+  end
+  if (result i32)
+   i32.const 1
+  else
+   i32.const 21271042
+   i32.load8_u
+   i32.const 1
+   i32.ne
+  end
+  if
+   return
+  end
+  i32.const 21271047
+  i32.load8_u
+  local.set $0
+  local.get $1
+  i32.const 21271048
+  i32.load8_u
+  local.tee $6
+  i32.const 9
+  i32.add
+  local.tee $2
+  i32.lt_s
+  if
+   return
+  end
+  local.get $0
+  i32.const 64
+  i32.and
+  i32.const 0
+  i32.ne
+  local.get $0
+  i32.const 128
+  i32.and
+  i32.const 0
+  i32.ne
+  local.tee $0
+  if
+   local.get $6
+   i32.const 5
+   i32.ge_u
+   local.set $0
+  end
+  local.get $2
+  i32.const 14
+  i32.ge_u
+  local.get $0
+  local.get $0
+  select
+  local.tee $7
+  local.get $7
+  select
+  local.tee $0
+  if
+   local.get $6
+   i32.const 10
+   i32.ge_u
+   local.set $0
+  end
+  local.get $0
+  if
+   local.get $2
+   i32.const 19
+   i32.ge_u
+   local.set $0
+  end
+  local.get $7
+  if (result i64)
+   i32.const 21271049
+   i64.load8_u
+   i64.const 14
+   i64.and
+   i64.const 29
+   i64.shl
+   i32.const 21271050
+   i64.load8_u
+   i64.const 22
+   i64.shl
+   i64.or
+   i32.const 21271051
+   i64.load8_u
+   i64.const 254
+   i64.and
+   i64.const 14
+   i64.shl
+   i64.or
+   i32.const 21271052
+   i64.load8_u
+   i64.const 7
+   i64.shl
+   i64.or
+   i32.const 21271053
+   i64.load8_u
+   i64.const 254
+   i64.and
+   i64.const 1
+   i64.shr_u
+   i64.or
+   local.set $3
+   local.get $0
+   if (result i64)
+    i32.const 21271054
+    i64.load8_u
+    i64.const 14
+    i64.and
+    i64.const 29
+    i64.shl
+    i32.const 21271055
+    i64.load8_u
+    i64.const 22
+    i64.shl
+    i64.or
+    i32.const 21271056
+    i64.load8_u
+    i64.const 254
+    i64.and
+    i64.const 14
+    i64.shl
+    i64.or
+    i32.const 21271057
+    i64.load8_u
+    i64.const 7
+    i64.shl
+    i64.or
+    i32.const 21271058
+    i64.load8_u
+    i64.const 254
+    i64.and
+    i64.const 1
+    i64.shr_u
+    i64.or
+   else
+    local.get $3
+   end
+  else
+   i64.const 0
+  end
+  local.set $4
+  local.get $1
+  local.get $2
+  i32.sub
+  local.tee $6
+  i32.const 4
+  i32.ge_s
+  if (result i32)
+   local.get $2
+   i32.const 21271040
+   i32.add
+   i32.load8_u
+  else
+   i32.const 1
+  end
+  if (result i32)
+   i32.const 1
+  else
+   local.get $2
+   i32.const 21271041
+   i32.add
+   i32.load8_u
+  end
+  if (result i32)
+   i32.const 0
+  else
+   local.get $2
+   i32.const 21271042
+   i32.add
+   i32.load8_u
+   i32.const 1
+   i32.eq
+  end
+  if (result i32)
+   i32.const 1
+   local.set $5
+   local.get $2
+   i32.const 21271043
+   i32.add
+   i32.load8_u
+   i32.const 31
+   i32.and
+  else
+   local.get $6
+   i32.const 5
+   i32.ge_s
+   if (result i32)
+    local.get $2
+    i32.const 21271040
+    i32.add
+    i32.load8_u
+   else
+    i32.const 1
+   end
+   if (result i32)
+    i32.const 1
+   else
+    local.get $2
+    i32.const 21271041
+    i32.add
+    i32.load8_u
+   end
+   if (result i32)
+    i32.const 1
+   else
+    local.get $2
+    i32.const 21271042
+    i32.add
+    i32.load8_u
+   end
+   if (result i32)
+    i32.const 0
+   else
+    local.get $2
+    i32.const 21271043
+    i32.add
+    i32.load8_u
+    i32.const 1
+    i32.eq
+   end
+   if (result i32)
+    i32.const 1
+    local.set $5
+    local.get $2
+    i32.const 21271044
+    i32.add
+    i32.load8_u
+    i32.const 31
+    i32.and
+   else
+    i32.const -1
+   end
+  end
+  local.set $1
+  global.get $assembly/ts_demux/DemuxState.videoPesLen
+  i32.const 0
+  i32.gt_s
+  if (result i32)
+   local.get $1
+   i32.const 9
+   i32.ne
+   i32.const 0
+   global.get $assembly/ts_demux/DemuxState.curAuHasPts
+   local.get $7
+   local.get $7
+   select
+   local.tee $1
+   if
+    local.get $3
+    global.get $assembly/ts_demux/DemuxState.curAuPts90k
+    i64.eq
+    local.set $1
+   end
+   local.get $4
+   global.get $assembly/ts_demux/DemuxState.curAuDts90k
+   i64.eq
+   local.get $1
+   local.get $1
+   select
+   select
+   i32.const 1
+   local.get $5
+   select
+  else
+   i32.const 0
+  end
+  i32.eqz
+  if
+   global.get $assembly/ts_demux/DemuxState.videoPesLen
+   i32.const 0
+   i32.gt_s
+   if
+    call $assembly/ts_demux/flushVideoPes
+   end
+   local.get $7
+   i32.const 0
+   i32.ne
+   global.set $assembly/ts_demux/DemuxState.curAuHasPts
+   local.get $0
+   i32.const 0
+   i32.ne
+   global.set $assembly/ts_demux/DemuxState.curAuHasDts
+   local.get $3
+   global.set $assembly/ts_demux/DemuxState.curAuPts90k
+   local.get $4
+   global.set $assembly/ts_demux/DemuxState.curAuDts90k
+  end
+  i32.const 1
+  global.set $assembly/ts_demux/DemuxState.curAuActive
+  local.get $6
+  i32.const 0
+  i32.gt_s
+  if
+   local.get $6
+   i32.const 4194304
+   global.get $assembly/ts_demux/DemuxState.videoPesLen
+   i32.sub
+   local.tee $0
+   local.get $0
+   local.get $6
+   i32.gt_s
+   select
+   local.tee $0
+   i32.const 0
+   i32.gt_s
+   if
+    global.get $assembly/ts_demux/DemuxState.videoPesLen
+    i32.const 16814080
+    i32.add
+    local.get $2
+    i32.const 21271040
+    i32.add
+    local.get $0
+    memory.copy
+    global.get $assembly/ts_demux/DemuxState.videoPesLen
+    local.get $0
+    i32.add
+    global.set $assembly/ts_demux/DemuxState.videoPesLen
+   end
+  end
+ )
  (func $assembly/index/runRemuxFromParams (result i32)
   (local $0 i32)
   (local $1 i64)
@@ -380,12 +736,12 @@
   local.set $1
   local.get $0
   if (result i64)
-   i32.const 21287424
+   i32.const 21287744
    i64.load
   else
    local.get $4
    if (result i64)
-    i32.const 21330432
+    i32.const 21330752
     i64.load
    else
     local.get $1
@@ -704,7 +1060,7 @@
       br_if $while-break|0
       global.get $assembly/ts_demux/DemuxState.audioMdatLen
       local.tee $8
-      i32.const 33995520
+      i32.const 33995840
       i32.add
       local.get $0
       local.get $1
@@ -721,7 +1077,7 @@
       local.tee $7
       i32.const 3
       i32.shl
-      i32.const 21330432
+      i32.const 21330752
       i32.add
       local.get $3
       local.get $6
@@ -737,17 +1093,17 @@
       i32.const 2
       i32.shl
       local.tee $9
-      i32.const 21363200
+      i32.const 21363520
       i32.add
       local.get $8
       i32.store
       local.get $9
-      i32.const 21379584
+      i32.const 21379904
       i32.add
       local.get $4
       i32.store
       local.get $9
-      i32.const 21395968
+      i32.const 21396288
       i32.add
       i32.const 1024
       i32.store
@@ -986,7 +1342,7 @@
   end
   global.get $assembly/ts_demux/DemuxState.videoMdatLen
   local.tee $3
-  i32.const 21412608
+  i32.const 21412928
   i32.add
   local.tee $5
   local.get $1
@@ -1011,7 +1367,7 @@
   i32.add
   global.set $assembly/ts_demux/DemuxState.videoMdatLen
   global.get $assembly/ts_demux/DemuxState.videoMdatLen
-  i32.const 21412608
+  i32.const 21412928
   i32.add
   local.get $0
   local.get $1
@@ -1031,9 +1387,9 @@
  )
  (func $assembly/ts_demux/flushVideoPes
   (local $0 i32)
-  (local $1 i64)
+  (local $1 i32)
   (local $2 i32)
-  (local $3 i32)
+  (local $3 i64)
   (local $4 i64)
   (local $5 i32)
   (local $6 i32)
@@ -1041,35 +1397,7 @@
   block $folding-inner0
    global.get $assembly/ts_demux/DemuxState.videoPesLen
    local.tee $6
-   i32.const 9
-   i32.lt_s
-   br_if $folding-inner0
-   i32.const 16814080
-   i32.load8_u
-   if (result i32)
-    i32.const 1
-   else
-    i32.const 16814081
-    i32.load8_u
-   end
-   if (result i32)
-    i32.const 1
-   else
-    i32.const 16814082
-    i32.load8_u
-    i32.const 1
-    i32.ne
-   end
-   br_if $folding-inner0
-   i32.const 16814087
-   i32.load8_u
-   local.set $3
-   local.get $6
-   i32.const 16814088
-   i32.load8_u
-   i32.const 9
-   i32.add
-   local.tee $2
+   i32.const 0
    i32.le_s
    global.get $assembly/ts_demux/DemuxState.videoSampleCount
    i32.const 2048
@@ -1084,97 +1412,23 @@
    local.tee $4
    global.get $assembly/ts_demux/DemuxState.hasVideoDts
    select
-   local.set $1
-   local.get $6
-   i32.const 14
-   i32.ge_s
-   i32.const 0
-   local.get $3
-   i32.const 128
-   i32.and
-   select
+   local.set $3
+   global.get $assembly/ts_demux/DemuxState.curAuHasPts
    if
-    i32.const 16814089
-    i64.load8_u
-    i64.const 14
-    i64.and
-    i64.const 29
-    i64.shl
-    i32.const 16814090
-    i64.load8_u
-    i64.const 22
-    i64.shl
-    i64.or
-    i32.const 16814091
-    i64.load8_u
-    i64.const 254
-    i64.and
-    i64.const 14
-    i64.shl
-    i64.or
-    i32.const 16814092
-    i64.load8_u
-    i64.const 7
-    i64.shl
-    i64.or
-    i32.const 16814093
-    i64.load8_u
-    i64.const 254
-    i64.and
-    i64.const 1
-    i64.shr_u
-    i64.or
+    global.get $assembly/ts_demux/DemuxState.curAuDts90k
+    global.get $assembly/ts_demux/DemuxState.curAuPts90k
     local.tee $4
-    local.set $1
-    local.get $6
-    i32.const 19
-    i32.ge_s
-    i32.const 0
-    local.get $3
-    i32.const 64
-    i32.and
+    global.get $assembly/ts_demux/DemuxState.curAuHasDts
     select
-    if
-     i32.const 16814094
-     i64.load8_u
-     i64.const 14
-     i64.and
-     i64.const 29
-     i64.shl
-     i32.const 16814095
-     i64.load8_u
-     i64.const 22
-     i64.shl
-     i64.or
-     i32.const 16814096
-     i64.load8_u
-     i64.const 254
-     i64.and
-     i64.const 14
-     i64.shl
-     i64.or
-     i32.const 16814097
-     i64.load8_u
-     i64.const 7
-     i64.shl
-     i64.or
-     i32.const 16814098
-     i64.load8_u
-     i64.const 254
-     i64.and
-     i64.const 1
-     i64.shr_u
-     i64.or
-     local.set $1
-    end
+    local.set $3
     local.get $4
     global.set $assembly/ts_demux/DemuxState.lastVideoPts90k
     local.get $4
     global.set $assembly/ts_demux/DemuxState.lastPts90k
    end
    global.get $assembly/ts_demux/DemuxState.lastVideoDts90k
-   local.get $1
-   local.get $1
+   local.get $3
+   local.get $3
    global.get $assembly/ts_demux/DemuxState.lastVideoDts90k
    i64.lt_u
    i32.const 0
@@ -1182,28 +1436,28 @@
    select
    i32.const 0
    global.get $assembly/ts_demux/DemuxState.lastVideoDts90k
-   local.get $1
+   local.get $3
    i64.sub
    i64.const 900000
    i64.lt_u
    select
    select
-   local.tee $1
+   local.tee $3
    global.set $assembly/ts_demux/DemuxState.lastVideoDts90k
    i32.const 1
    global.set $assembly/ts_demux/DemuxState.hasVideoDts
    global.get $assembly/ts_demux/DemuxState.videoMdatLen
    local.set $5
    i32.const -1
-   local.set $3
+   local.set $2
    loop $while-continue|0
-    local.get $2
+    local.get $1
     i32.const 2
     i32.add
     local.get $6
     i32.lt_s
     if
-     local.get $2
+     local.get $1
      i32.const 16814082
      i32.add
      i32.load8_u
@@ -1211,24 +1465,24 @@
      i32.const 1
      i32.gt_u
      if
-      local.get $2
+      local.get $1
       i32.const 3
       i32.add
-      local.set $2
+      local.set $1
       br $while-continue|0
      end
      local.get $7
      if (result i32)
       i32.const 0
       i32.const 3
-      local.get $2
+      local.get $1
       i32.const 16814080
       i32.add
       i32.load8_u
       if (result i32)
        i32.const 1
       else
-       local.get $2
+       local.get $1
        i32.const 16814081
        i32.add
        i32.load8_u
@@ -1237,13 +1491,13 @@
      else
       i32.const 4
       i32.const 0
-      local.get $2
+      local.get $1
       i32.const 3
       i32.add
       local.get $6
       i32.lt_s
       if (result i32)
-       local.get $2
+       local.get $1
        i32.const 16814080
        i32.add
        i32.load8_u
@@ -1253,7 +1507,7 @@
       if (result i32)
        i32.const 1
       else
-       local.get $2
+       local.get $1
        i32.const 16814081
        i32.add
        i32.load8_u
@@ -1261,7 +1515,7 @@
       if (result i32)
        i32.const 0
       else
-       local.get $2
+       local.get $1
        i32.const 16814083
        i32.add
        i32.load8_u
@@ -1272,51 +1526,51 @@
      end
      local.tee $7
      if
+      local.get $1
       local.get $2
-      local.get $3
       i32.gt_s
-      local.get $3
+      local.get $2
       i32.const 0
       i32.ge_s
       i32.and
       if
-       local.get $3
+       local.get $2
        i32.const 16814080
        i32.add
+       local.get $1
        local.get $2
-       local.get $3
        i32.sub
        local.get $0
        call $assembly/ts_demux/handleNalUnit
        local.set $0
       end
-      local.get $2
+      local.get $1
       local.get $7
       i32.add
-      local.tee $2
-      local.set $3
+      local.tee $1
+      local.set $2
      else
-      local.get $2
+      local.get $1
       i32.const 1
       i32.add
-      local.set $2
+      local.set $1
      end
      br $while-continue|0
     end
    end
-   local.get $3
+   local.get $2
    local.get $6
    i32.lt_s
-   local.get $3
+   local.get $2
    i32.const 0
    i32.ge_s
    i32.and
    if
-    local.get $3
+    local.get $2
     i32.const 16814080
     i32.add
     local.get $6
-    local.get $3
+    local.get $2
     i32.sub
     local.get $0
     call $assembly/ts_demux/handleNalUnit
@@ -1335,39 +1589,39 @@
    global.get $assembly/ts_demux/DemuxState.videoMdatLen
    local.get $5
    i32.sub
-   local.tee $2
+   local.tee $1
    i32.const 0
    i32.gt_s
    if
     global.get $assembly/ts_demux/DemuxState.videoSampleCount
-    local.tee $3
+    local.tee $2
     i32.const 3
     i32.shl
     local.tee $6
-    i32.const 21271040
+    i32.const 21271360
     i32.add
     local.get $4
     i64.store
     local.get $6
-    i32.const 21287424
+    i32.const 21287744
     i32.add
-    local.get $1
-    i64.store
     local.get $3
+    i64.store
+    local.get $2
     i32.const 2
     i32.shl
     local.tee $6
-    i32.const 21303808
+    i32.const 21304128
     i32.add
     local.get $5
     i32.store
     local.get $6
-    i32.const 21312000
+    i32.const 21312320
     i32.add
-    local.get $2
+    local.get $1
     i32.store
-    local.get $3
-    i32.const 21328384
+    local.get $2
+    i32.const 21328704
     i32.add
     local.get $0
     i32.const 1
@@ -1381,17 +1635,29 @@
      i32.add
      global.set $assembly/ts_demux/DemuxState.keyframeCount
     end
-    local.get $3
+    local.get $2
     i32.const 1
     i32.add
     global.set $assembly/ts_demux/DemuxState.videoSampleCount
    end
    i32.const 0
    global.set $assembly/ts_demux/DemuxState.videoPesLen
+   i32.const 0
+   global.set $assembly/ts_demux/DemuxState.curAuActive
+   i32.const 0
+   global.set $assembly/ts_demux/DemuxState.curAuHasPts
+   i32.const 0
+   global.set $assembly/ts_demux/DemuxState.curAuHasDts
    return
   end
   i32.const 0
   global.set $assembly/ts_demux/DemuxState.videoPesLen
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.curAuActive
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.curAuHasPts
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.curAuHasDts
  )
  (func $assembly/ts_demux/flushAudioPes
   (local $0 i32)
@@ -1494,6 +1760,84 @@
   i32.const 0
   global.set $assembly/ts_demux/DemuxState.audioPesLen
  )
+ (func $assembly/ts_demux/DemuxState.reset
+  i32.const -1
+  global.set $assembly/ts_demux/DemuxState.pmtPid
+  i32.const -1
+  global.set $assembly/ts_demux/DemuxState.videoPid
+  i32.const -1
+  global.set $assembly/ts_demux/DemuxState.audioPid
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.videoPesLen
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.audioPesLen
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.spsLen
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.ppsLen
+  i32.const 2
+  global.set $assembly/ts_demux/DemuxState.audioProfile
+  i32.const 3
+  global.set $assembly/ts_demux/DemuxState.audioFreqIdx
+  i32.const 2
+  global.set $assembly/ts_demux/DemuxState.audioChannels
+  i32.const 48000
+  global.set $assembly/ts_demux/DemuxState.audioSampleRate
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.hasAudioConfig
+  i32.const 1
+  global.set $assembly/ts_demux/DemuxState.initDirty
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.processedPackets
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.keyframeCount
+  i64.const 0
+  global.set $assembly/ts_demux/DemuxState.lastPts90k
+  i64.const 0
+  global.set $assembly/ts_demux/DemuxState.lastVideoPts90k
+  i64.const 0
+  global.set $assembly/ts_demux/DemuxState.lastVideoDts90k
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.hasVideoDts
+  i32.const 3000
+  global.set $assembly/ts_demux/DemuxState.lastVideoDur
+  i64.const 0
+  global.set $assembly/ts_demux/DemuxState.expectedAudioPts90k
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.videoSampleCount
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.audioSampleCount
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.videoMdatLen
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.audioMdatLen
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.curAuActive
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.curAuHasPts
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.curAuHasDts
+  i64.const 0
+  global.set $assembly/ts_demux/DemuxState.curAuPts90k
+  i64.const 0
+  global.set $assembly/ts_demux/DemuxState.curAuDts90k
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.collectingVideoHdr
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.videoHdrLen
+  i32.const 9
+  global.set $assembly/ts_demux/DemuxState.videoHdrTarget
+  i32.const 66
+  global.set $assembly/bitstream/SpsMetadata.profile
+  i32.const 224
+  global.set $assembly/bitstream/SpsMetadata.compat
+  i32.const 30
+  global.set $assembly/bitstream/SpsMetadata.level
+  i32.const 1280
+  global.set $assembly/bitstream/SpsMetadata.width
+  i32.const 720
+  global.set $assembly/bitstream/SpsMetadata.height
+ )
  (func $assembly/fmp4_mux/buildMediaSegmentZeroAlloc (param $0 i32) (param $1 i32)
   (local $2 i32)
   (local $3 i32)
@@ -1549,12 +1893,12 @@
      i32.const 3
      i32.shl
      local.tee $0
-     i32.const 21287432
+     i32.const 21287752
      i32.add
      i64.load
      local.tee $4
      local.get $0
-     i32.const 21287424
+     i32.const 21287744
      i32.add
      i64.load
      local.tee $10
@@ -1584,7 +1928,7 @@
       local.get $1
       i32.const 2
       i32.shl
-      i32.const 21320188
+      i32.const 21320508
       i32.add
       i32.load
       local.set $0
@@ -1593,7 +1937,7 @@
     local.get $1
     i32.const 2
     i32.shl
-    i32.const 21320192
+    i32.const 21320512
     i32.add
     local.get $0
     i32.store
@@ -1604,64 +1948,64 @@
     br $for-loop|0
    end
   end
-  i32.const 35052288
+  i32.const 35052608
   i32.const 0
   i32.store8
-  i32.const 35052289
+  i32.const 35052609
   i32.const 0
   i32.store8
-  i32.const 35052290
+  i32.const 35052610
   i32.const 0
   i32.store8
-  i32.const 35052291
+  i32.const 35052611
   i32.const 0
   i32.store8
-  i32.const 35052292
+  i32.const 35052612
   i32.const 109
   i32.store8
-  i32.const 35052293
+  i32.const 35052613
   i32.const 111
   i32.store8
-  i32.const 35052294
+  i32.const 35052614
   i32.const 111
   i32.store8
-  i32.const 35052295
+  i32.const 35052615
   i32.const 102
   i32.store8
-  i32.const 35052296
+  i32.const 35052616
   i32.const 0
   i32.store8
-  i32.const 35052297
+  i32.const 35052617
   i32.const 0
   i32.store8
-  i32.const 35052298
+  i32.const 35052618
   i32.const 0
   i32.store8
-  i32.const 35052299
+  i32.const 35052619
   i32.const 0
   i32.store8
-  i32.const 35052300
+  i32.const 35052620
   i32.const 109
   i32.store8
-  i32.const 35052301
+  i32.const 35052621
   i32.const 102
   i32.store8
-  i32.const 35052302
+  i32.const 35052622
   i32.const 104
   i32.store8
-  i32.const 35052303
+  i32.const 35052623
   i32.const 100
   i32.store8
-  i32.const 35052304
+  i32.const 35052624
   i32.const 0
   i32.store8
-  i32.const 35052305
+  i32.const 35052625
   i32.const 0
   i32.store8
-  i32.const 35052306
+  i32.const 35052626
   i32.const 0
   i32.store8
-  i32.const 35052307
+  i32.const 35052627
   i32.const 0
   i32.store8
   global.get $assembly/fmp4_mux/MuxState.seqNumber
@@ -1669,36 +2013,36 @@
   i32.const 1
   i32.add
   global.set $assembly/fmp4_mux/MuxState.seqNumber
-  i32.const 35052308
+  i32.const 35052628
   local.get $0
   i32.const 24
   i32.shr_u
   i32.store8
-  i32.const 35052309
+  i32.const 35052629
   local.get $0
   i32.const 16
   i32.shr_u
   i32.store8
-  i32.const 35052310
+  i32.const 35052630
   local.get $0
   i32.const 8
   i32.shr_u
   i32.store8
-  i32.const 35052311
+  i32.const 35052631
   local.get $0
   i32.store8
   i32.const 24
   local.set $0
-  i32.const 35052296
+  i32.const 35052616
   i32.const 0
   i32.store8
-  i32.const 35052297
+  i32.const 35052617
   i32.const 0
   i32.store8
-  i32.const 35052298
+  i32.const 35052618
   i32.const 0
   i32.store8
-  i32.const 35052299
+  i32.const 35052619
   i32.const 16
   i32.store8
   i32.const -1
@@ -1707,128 +2051,128 @@
   local.set $3
   local.get $6
   if
-   i32.const 35052312
+   i32.const 35052632
    i32.const 0
    i32.store8
-   i32.const 35052313
+   i32.const 35052633
    i32.const 0
    i32.store8
-   i32.const 35052314
+   i32.const 35052634
    i32.const 0
    i32.store8
-   i32.const 35052315
+   i32.const 35052635
    i32.const 0
    i32.store8
-   i32.const 35052316
+   i32.const 35052636
    i32.const 116
    i32.store8
-   i32.const 35052317
+   i32.const 35052637
    i32.const 114
    i32.store8
-   i32.const 35052318
+   i32.const 35052638
    i32.const 97
    i32.store8
-   i32.const 35052319
+   i32.const 35052639
    i32.const 102
    i32.store8
-   i32.const 35052320
+   i32.const 35052640
    i32.const 0
    i32.store8
-   i32.const 35052321
+   i32.const 35052641
    i32.const 0
    i32.store8
-   i32.const 35052322
+   i32.const 35052642
    i32.const 0
    i32.store8
-   i32.const 35052323
+   i32.const 35052643
    i32.const 0
    i32.store8
-   i32.const 35052324
+   i32.const 35052644
    i32.const 116
    i32.store8
-   i32.const 35052325
+   i32.const 35052645
    i32.const 102
    i32.store8
-   i32.const 35052326
+   i32.const 35052646
    i32.const 104
    i32.store8
-   i32.const 35052327
+   i32.const 35052647
    i32.const 100
    i32.store8
-   i32.const 35052328
+   i32.const 35052648
    i32.const 0
    i32.store8
-   i32.const 35052329
+   i32.const 35052649
    i32.const 2
    i32.store8
-   i32.const 35052330
+   i32.const 35052650
    i32.const 0
    i32.store8
-   i32.const 35052331
+   i32.const 35052651
    i32.const 0
    i32.store8
-   i32.const 35052332
+   i32.const 35052652
    i32.const 0
    i32.store8
-   i32.const 35052333
+   i32.const 35052653
    i32.const 0
    i32.store8
-   i32.const 35052334
+   i32.const 35052654
    i32.const 0
    i32.store8
-   i32.const 35052335
+   i32.const 35052655
    i32.const 1
    i32.store8
-   i32.const 35052320
+   i32.const 35052640
    i32.const 0
    i32.store8
-   i32.const 35052321
+   i32.const 35052641
    i32.const 0
    i32.store8
-   i32.const 35052322
+   i32.const 35052642
    i32.const 0
    i32.store8
-   i32.const 35052323
+   i32.const 35052643
    i32.const 16
    i32.store8
-   i32.const 35052336
+   i32.const 35052656
    i32.const 0
    i32.store8
-   i32.const 35052337
+   i32.const 35052657
    i32.const 0
    i32.store8
-   i32.const 35052338
+   i32.const 35052658
    i32.const 0
    i32.store8
-   i32.const 35052339
+   i32.const 35052659
    i32.const 0
    i32.store8
-   i32.const 35052340
+   i32.const 35052660
    i32.const 116
    i32.store8
-   i32.const 35052341
+   i32.const 35052661
    i32.const 102
    i32.store8
-   i32.const 35052342
+   i32.const 35052662
    i32.const 100
    i32.store8
-   i32.const 35052343
+   i32.const 35052663
    i32.const 116
    i32.store8
-   i32.const 35052344
+   i32.const 35052664
    i32.const 1
    i32.store8
-   i32.const 35052345
+   i32.const 35052665
    i32.const 0
    i32.store8
-   i32.const 35052346
+   i32.const 35052666
    i32.const 0
    i32.store8
-   i32.const 35052347
+   i32.const 35052667
    i32.const 0
    i32.store8
-   i32.const 35052348
-   i32.const 21287424
+   i32.const 35052668
+   i32.const 21287744
    i64.load
    local.tee $4
    i64.const 32
@@ -1840,20 +2184,20 @@
    i32.const 24
    i32.shr_u
    i32.store8
-   i32.const 35052349
+   i32.const 35052669
    local.get $0
    i32.const 16
    i32.shr_u
    i32.store8
-   i32.const 35052350
+   i32.const 35052670
    local.get $0
    i32.const 8
    i32.shr_u
    i32.store8
-   i32.const 35052351
+   i32.const 35052671
    local.get $0
    i32.store8
-   i32.const 35052352
+   i32.const 35052672
    local.get $4
    i64.const 4294967295
    i64.and
@@ -1862,97 +2206,97 @@
    i32.const 24
    i32.shr_u
    i32.store8
-   i32.const 35052353
+   i32.const 35052673
    local.get $0
    i32.const 16
    i32.shr_u
    i32.store8
-   i32.const 35052354
+   i32.const 35052674
    local.get $0
    i32.const 8
    i32.shr_u
    i32.store8
-   i32.const 35052355
+   i32.const 35052675
    local.get $0
    i32.store8
-   i32.const 35052336
+   i32.const 35052656
    i32.const 0
    i32.store8
-   i32.const 35052337
+   i32.const 35052657
    i32.const 0
    i32.store8
-   i32.const 35052338
+   i32.const 35052658
    i32.const 0
    i32.store8
-   i32.const 35052339
+   i32.const 35052659
    i32.const 20
    i32.store8
-   i32.const 35052356
+   i32.const 35052676
    i32.const 0
    i32.store8
-   i32.const 35052357
+   i32.const 35052677
    i32.const 0
    i32.store8
-   i32.const 35052358
+   i32.const 35052678
    i32.const 0
    i32.store8
-   i32.const 35052359
+   i32.const 35052679
    i32.const 0
    i32.store8
-   i32.const 35052360
+   i32.const 35052680
    i32.const 116
    i32.store8
-   i32.const 35052361
+   i32.const 35052681
    i32.const 114
    i32.store8
-   i32.const 35052362
+   i32.const 35052682
    i32.const 117
    i32.store8
-   i32.const 35052363
+   i32.const 35052683
    i32.const 110
    i32.store8
-   i32.const 35052364
+   i32.const 35052684
    i32.const 0
    i32.store8
-   i32.const 35052365
+   i32.const 35052685
    i32.const 0
    i32.store8
-   i32.const 35052366
+   i32.const 35052686
    i32.const 15
    i32.store8
-   i32.const 35052367
+   i32.const 35052687
    i32.const 1
    i32.store8
-   i32.const 35052368
+   i32.const 35052688
    local.get $9
    i32.const 24
    i32.shr_u
    i32.store8
-   i32.const 35052369
+   i32.const 35052689
    local.get $9
    i32.const 16
    i32.shr_u
    i32.store8
-   i32.const 35052370
+   i32.const 35052690
    local.get $9
    i32.const 8
    i32.shr_u
    i32.store8
-   i32.const 35052371
+   i32.const 35052691
    local.get $9
    i32.store8
    i32.const 84
    local.set $7
-   i32.const 35052372
+   i32.const 35052692
    i32.const 0
    i32.store8
-   i32.const 35052373
+   i32.const 35052693
    i32.const 0
    i32.store8
-   i32.const 35052374
+   i32.const 35052694
    i32.const 0
    i32.store8
-   i32.const 35052375
+   i32.const 35052695
    i32.const 0
    i32.store8
    i32.const 88
@@ -1966,12 +2310,12 @@
      i32.const 2
      i32.shl
      local.tee $1
-     i32.const 21312000
+     i32.const 21312320
      i32.add
      i32.load
      local.set $11
      local.get $2
-     i32.const 21328384
+     i32.const 21328704
      i32.add
      i32.load8_u
      i32.const 0
@@ -1981,12 +2325,12 @@
      i32.const 3
      i32.shl
      local.tee $13
-     i32.const 21271040
+     i32.const 21271360
      i32.add
      i64.load
      local.tee $4
      local.get $13
-     i32.const 21287424
+     i32.const 21287744
      i32.add
      i64.load
      local.tee $10
@@ -1998,11 +2342,11 @@
      select
      local.set $4
      local.get $0
-     i32.const 35052288
+     i32.const 35052608
      i32.add
      local.tee $13
      local.get $1
-     i32.const 21320192
+     i32.const 21320512
      i32.add
      i32.load
      local.tee $1
@@ -2026,7 +2370,7 @@
      i32.const 4
      i32.add
      local.tee $0
-     i32.const 35052288
+     i32.const 35052608
      i32.add
      local.tee $1
      local.get $11
@@ -2050,7 +2394,7 @@
      i32.const 4
      i32.add
      local.tee $0
-     i32.const 35052288
+     i32.const 35052608
      i32.add
      local.tee $1
      i32.const 33554432
@@ -2078,7 +2422,7 @@
      i32.const 4
      i32.add
      local.tee $0
-     i32.const 35052288
+     i32.const 35052608
      i32.add
      local.tee $1
      local.get $4
@@ -2116,7 +2460,7 @@
      br $for-loop|1
     end
    end
-   i32.const 35052356
+   i32.const 35052676
    local.get $0
    i32.const 68
    i32.sub
@@ -2124,20 +2468,20 @@
    i32.const 24
    i32.shr_u
    i32.store8
-   i32.const 35052357
+   i32.const 35052677
    local.get $1
    i32.const 16
    i32.shr_u
    i32.store8
-   i32.const 35052358
+   i32.const 35052678
    local.get $1
    i32.const 8
    i32.shr_u
    i32.store8
-   i32.const 35052359
+   i32.const 35052679
    local.get $1
    i32.store8
-   i32.const 35052312
+   i32.const 35052632
    local.get $0
    i32.const 24
    i32.sub
@@ -2145,17 +2489,17 @@
    i32.const 24
    i32.shr_u
    i32.store8
-   i32.const 35052313
+   i32.const 35052633
    local.get $1
    i32.const 16
    i32.shr_u
    i32.store8
-   i32.const 35052314
+   i32.const 35052634
    local.get $1
    i32.const 8
    i32.shr_u
    i32.store8
-   i32.const 35052315
+   i32.const 35052635
    local.get $1
    i32.store8
   end
@@ -2163,7 +2507,7 @@
   if
    local.get $0
    local.tee $1
-   i32.const 35052288
+   i32.const 35052608
    i32.add
    local.tee $2
    i32.const 0
@@ -2181,7 +2525,7 @@
    i32.const 4
    i32.add
    local.tee $0
-   i32.const 35052288
+   i32.const 35052608
    i32.add
    local.tee $2
    i32.const 116
@@ -2199,7 +2543,7 @@
    i32.const 4
    i32.add
    local.tee $0
-   i32.const 35052288
+   i32.const 35052608
    i32.add
    local.tee $2
    i32.const 0
@@ -2217,7 +2561,7 @@
    i32.const 4
    i32.add
    local.tee $3
-   i32.const 35052288
+   i32.const 35052608
    i32.add
    local.tee $9
    i32.const 116
@@ -2235,7 +2579,7 @@
    i32.const 4
    i32.add
    local.tee $3
-   i32.const 35052288
+   i32.const 35052608
    i32.add
    local.tee $9
    i32.const 0
@@ -2253,7 +2597,7 @@
    i32.const 4
    i32.add
    local.tee $3
-   i32.const 35052288
+   i32.const 35052608
    i32.add
    local.tee $9
    i32.const 0
@@ -2292,7 +2636,7 @@
    local.get $0
    i32.store8 offset=3
    local.get $3
-   i32.const 35052288
+   i32.const 35052608
    i32.add
    local.tee $0
    i32.const 0
@@ -2310,7 +2654,7 @@
    i32.const 4
    i32.add
    local.tee $2
-   i32.const 35052288
+   i32.const 35052608
    i32.add
    local.tee $9
    i32.const 116
@@ -2328,7 +2672,7 @@
    i32.const 4
    i32.add
    local.tee $2
-   i32.const 35052288
+   i32.const 35052608
    i32.add
    local.tee $9
    i32.const 1
@@ -2342,7 +2686,7 @@
    local.get $9
    i32.const 0
    i32.store8 offset=3
-   i32.const 21330432
+   i32.const 21330752
    i64.load
    global.get $assembly/ts_demux/DemuxState.audioSampleRate
    i64.extend_i32_s
@@ -2360,7 +2704,7 @@
    i32.const 4
    i32.add
    local.tee $2
-   i32.const 35052288
+   i32.const 35052608
    i32.add
    local.tee $11
    i32.const 0
@@ -2382,7 +2726,7 @@
    i32.const 4
    i32.add
    local.tee $2
-   i32.const 35052288
+   i32.const 35052608
    i32.add
    local.tee $9
    local.get $4
@@ -2431,7 +2775,7 @@
    local.get $2
    i32.store8 offset=3
    local.get $9
-   i32.const 35052288
+   i32.const 35052608
    i32.add
    local.tee $0
    i32.const 0
@@ -2449,7 +2793,7 @@
    i32.const 4
    i32.add
    local.tee $0
-   i32.const 35052288
+   i32.const 35052608
    i32.add
    local.tee $2
    i32.const 116
@@ -2467,7 +2811,7 @@
    i32.const 4
    i32.add
    local.tee $0
-   i32.const 35052288
+   i32.const 35052608
    i32.add
    local.tee $2
    i32.const 0
@@ -2485,7 +2829,7 @@
    i32.const 4
    i32.add
    local.tee $0
-   i32.const 35052288
+   i32.const 35052608
    i32.add
    local.tee $2
    local.get $8
@@ -2509,7 +2853,7 @@
    i32.const 4
    i32.add
    local.tee $3
-   i32.const 35052288
+   i32.const 35052608
    i32.add
    local.tee $0
    i32.const 0
@@ -2535,14 +2879,14 @@
     i32.lt_s
     if
      local.get $0
-     i32.const 35052288
+     i32.const 35052608
      i32.add
      local.tee $11
      local.get $2
      i32.const 2
      i32.shl
      local.tee $12
-     i32.const 21395968
+     i32.const 21396288
      i32.add
      i32.load
      local.tee $13
@@ -2566,11 +2910,11 @@
      i32.const 4
      i32.add
      local.tee $0
-     i32.const 35052288
+     i32.const 35052608
      i32.add
      local.tee $11
      local.get $12
-     i32.const 21379584
+     i32.const 21379904
      i32.add
      i32.load
      local.tee $12
@@ -2602,7 +2946,7 @@
     end
    end
    local.get $9
-   i32.const 35052288
+   i32.const 35052608
    i32.add
    local.tee $2
    local.get $0
@@ -2626,7 +2970,7 @@
    local.get $8
    i32.store8 offset=3
    local.get $1
-   i32.const 35052288
+   i32.const 35052608
    i32.add
    local.tee $2
    local.get $0
@@ -2650,22 +2994,22 @@
    local.get $1
    i32.store8 offset=3
   end
-  i32.const 35052288
+  i32.const 35052608
   local.get $0
   i32.const 24
   i32.shr_u
   i32.store8
-  i32.const 35052289
+  i32.const 35052609
   local.get $0
   i32.const 16
   i32.shr_u
   i32.store8
-  i32.const 35052290
+  i32.const 35052610
   local.get $0
   i32.const 8
   i32.shr_u
   i32.store8
-  i32.const 35052291
+  i32.const 35052611
   local.get $0
   i32.store8
   local.get $7
@@ -2673,7 +3017,7 @@
   i32.ge_s
   if
    local.get $7
-   i32.const 35052288
+   i32.const 35052608
    i32.add
    local.tee $1
    local.get $0
@@ -2707,7 +3051,7 @@
   i32.ge_s
   if
    local.get $3
-   i32.const 35052288
+   i32.const 35052608
    i32.add
    local.tee $2
    local.get $0
@@ -2752,7 +3096,7 @@
   end
   local.get $0
   local.tee $1
-  i32.const 35052288
+  i32.const 35052608
   i32.add
   local.tee $2
   i32.const 0
@@ -2770,7 +3114,7 @@
   i32.const 4
   i32.add
   local.tee $0
-  i32.const 35052288
+  i32.const 35052608
   i32.add
   local.tee $2
   i32.const 109
@@ -2796,9 +3140,9 @@
    i32.gt_s
    if
     local.get $0
-    i32.const 35052288
+    i32.const 35052608
     i32.add
-    i32.const 21412608
+    i32.const 21412928
     local.get $2
     memory.copy
     local.get $0
@@ -2815,9 +3159,9 @@
    i32.gt_s
    if
     local.get $0
-    i32.const 35052288
+    i32.const 35052608
     i32.add
-    i32.const 33995520
+    i32.const 33995840
     local.get $2
     memory.copy
     local.get $0
@@ -2827,7 +3171,7 @@
    end
   end
   local.get $1
-  i32.const 35052288
+  i32.const 35052608
   i32.add
   local.tee $3
   local.get $0
@@ -2860,367 +3204,367 @@
   (local $5 i32)
   (local $6 i32)
   (local $7 i32)
-  i32.const 35044096
+  i32.const 35044416
   i32.const 0
   i32.store8
-  i32.const 35044097
+  i32.const 35044417
   i32.const 0
   i32.store8
-  i32.const 35044098
+  i32.const 35044418
   i32.const 0
   i32.store8
-  i32.const 35044099
+  i32.const 35044419
   i32.const 0
   i32.store8
-  i32.const 35044100
+  i32.const 35044420
   i32.const 102
   i32.store8
-  i32.const 35044101
+  i32.const 35044421
   i32.const 116
   i32.store8
-  i32.const 35044102
+  i32.const 35044422
   i32.const 121
   i32.store8
-  i32.const 35044103
+  i32.const 35044423
   i32.const 112
   i32.store8
-  i32.const 35044104
+  i32.const 35044424
   i32.const 105
   i32.store8
-  i32.const 35044105
+  i32.const 35044425
   i32.const 115
   i32.store8
-  i32.const 35044106
+  i32.const 35044426
   i32.const 111
   i32.store8
-  i32.const 35044107
+  i32.const 35044427
   i32.const 53
   i32.store8
-  i32.const 35044108
+  i32.const 35044428
   i32.const 0
   i32.store8
-  i32.const 35044109
+  i32.const 35044429
   i32.const 0
   i32.store8
-  i32.const 35044110
+  i32.const 35044430
   i32.const 0
   i32.store8
-  i32.const 35044111
+  i32.const 35044431
   i32.const 1
   i32.store8
-  i32.const 35044112
+  i32.const 35044432
   i32.const 105
   i32.store8
-  i32.const 35044113
+  i32.const 35044433
   i32.const 115
   i32.store8
-  i32.const 35044114
+  i32.const 35044434
   i32.const 111
   i32.store8
-  i32.const 35044115
+  i32.const 35044435
   i32.const 53
   i32.store8
   local.get $0
   if
-   i32.const 35044116
+   i32.const 35044436
    i32.const 97
    i32.store8
-   i32.const 35044117
+   i32.const 35044437
    i32.const 118
    i32.store8
-   i32.const 35044118
+   i32.const 35044438
    i32.const 99
    i32.store8
   else
-   i32.const 35044116
+   i32.const 35044436
    i32.const 109
    i32.store8
-   i32.const 35044117
+   i32.const 35044437
    i32.const 112
    i32.store8
-   i32.const 35044118
+   i32.const 35044438
    i32.const 52
    i32.store8
   end
-  i32.const 35044119
+  i32.const 35044439
   i32.const 49
   i32.store8
-  i32.const 35044096
+  i32.const 35044416
   i32.const 0
   i32.store8
-  i32.const 35044097
+  i32.const 35044417
   i32.const 0
   i32.store8
-  i32.const 35044098
+  i32.const 35044418
   i32.const 0
   i32.store8
-  i32.const 35044099
+  i32.const 35044419
   i32.const 24
   i32.store8
-  i32.const 35044120
+  i32.const 35044440
   i32.const 0
   i32.store8
-  i32.const 35044121
+  i32.const 35044441
   i32.const 0
   i32.store8
-  i32.const 35044122
+  i32.const 35044442
   i32.const 0
   i32.store8
-  i32.const 35044123
+  i32.const 35044443
   i32.const 0
   i32.store8
-  i32.const 35044124
+  i32.const 35044444
   i32.const 109
   i32.store8
-  i32.const 35044125
+  i32.const 35044445
   i32.const 111
   i32.store8
-  i32.const 35044126
+  i32.const 35044446
   i32.const 111
   i32.store8
-  i32.const 35044127
+  i32.const 35044447
   i32.const 118
   i32.store8
-  i32.const 35044128
+  i32.const 35044448
   i32.const 0
   i32.store8
-  i32.const 35044129
+  i32.const 35044449
   i32.const 0
   i32.store8
-  i32.const 35044130
+  i32.const 35044450
   i32.const 0
   i32.store8
-  i32.const 35044131
+  i32.const 35044451
   i32.const 0
   i32.store8
-  i32.const 35044132
+  i32.const 35044452
   i32.const 109
   i32.store8
-  i32.const 35044133
+  i32.const 35044453
   i32.const 118
   i32.store8
-  i32.const 35044134
+  i32.const 35044454
   i32.const 104
   i32.store8
-  i32.const 35044135
+  i32.const 35044455
   i32.const 100
   i32.store8
-  i32.const 35044136
+  i32.const 35044456
   i32.const 0
   i32.store8
-  i32.const 35044137
+  i32.const 35044457
   i32.const 0
   i32.store8
-  i32.const 35044138
+  i32.const 35044458
   i32.const 0
   i32.store8
-  i32.const 35044139
+  i32.const 35044459
   i32.const 0
   i32.store8
-  i32.const 35044140
+  i32.const 35044460
   i32.const 0
   i32.store8
-  i32.const 35044141
+  i32.const 35044461
   i32.const 0
   i32.store8
-  i32.const 35044142
+  i32.const 35044462
   i32.const 0
   i32.store8
-  i32.const 35044143
+  i32.const 35044463
   i32.const 0
   i32.store8
-  i32.const 35044144
+  i32.const 35044464
   i32.const 0
   i32.store8
-  i32.const 35044145
+  i32.const 35044465
   i32.const 0
   i32.store8
-  i32.const 35044146
+  i32.const 35044466
   i32.const 0
   i32.store8
-  i32.const 35044147
+  i32.const 35044467
   i32.const 0
   i32.store8
-  i32.const 35044148
+  i32.const 35044468
   i32.const 0
   i32.store8
-  i32.const 35044149
+  i32.const 35044469
   i32.const 0
   i32.store8
-  i32.const 35044150
+  i32.const 35044470
   i32.const 3
   i32.store8
-  i32.const 35044151
+  i32.const 35044471
   i32.const 232
   i32.store8
-  i32.const 35044152
+  i32.const 35044472
   i32.const 0
   i32.store8
-  i32.const 35044153
+  i32.const 35044473
   i32.const 0
   i32.store8
-  i32.const 35044154
+  i32.const 35044474
   i32.const 0
   i32.store8
-  i32.const 35044155
+  i32.const 35044475
   i32.const 0
   i32.store8
-  i32.const 35044156
+  i32.const 35044476
   i32.const 0
   i32.store8
-  i32.const 35044157
+  i32.const 35044477
   i32.const 1
   i32.store8
-  i32.const 35044158
+  i32.const 35044478
   i32.const 0
   i32.store8
-  i32.const 35044159
+  i32.const 35044479
   i32.const 0
   i32.store8
-  i32.const 35044160
+  i32.const 35044480
   i32.const 1
   i32.store8
-  i32.const 35044161
+  i32.const 35044481
   i32.const 0
   i32.store8
-  i32.const 35044162
+  i32.const 35044482
   i32.const 0
   i32.const 10
   memory.fill
-  i32.const 35044172
+  i32.const 35044492
   i32.const 0
   i32.store8
-  i32.const 35044173
+  i32.const 35044493
   i32.const 1
   i32.store8
-  i32.const 35044174
+  i32.const 35044494
   i32.const 0
   i32.store8
-  i32.const 35044175
+  i32.const 35044495
   i32.const 0
   i32.store8
-  i32.const 35044176
+  i32.const 35044496
   i32.const 0
   i32.store8
-  i32.const 35044177
+  i32.const 35044497
   i32.const 0
   i32.store8
-  i32.const 35044178
+  i32.const 35044498
   i32.const 0
   i32.store8
-  i32.const 35044179
+  i32.const 35044499
   i32.const 0
   i32.store8
-  i32.const 35044180
+  i32.const 35044500
   i32.const 0
   i32.store8
-  i32.const 35044181
+  i32.const 35044501
   i32.const 0
   i32.store8
-  i32.const 35044182
+  i32.const 35044502
   i32.const 0
   i32.store8
-  i32.const 35044183
+  i32.const 35044503
   i32.const 0
   i32.store8
-  i32.const 35044184
+  i32.const 35044504
   i32.const 0
   i32.store8
-  i32.const 35044185
+  i32.const 35044505
   i32.const 0
   i32.store8
-  i32.const 35044186
+  i32.const 35044506
   i32.const 0
   i32.store8
-  i32.const 35044187
+  i32.const 35044507
   i32.const 0
   i32.store8
-  i32.const 35044188
+  i32.const 35044508
   i32.const 0
   i32.store8
-  i32.const 35044189
+  i32.const 35044509
   i32.const 1
   i32.store8
-  i32.const 35044190
+  i32.const 35044510
   i32.const 0
   i32.store8
-  i32.const 35044191
+  i32.const 35044511
   i32.const 0
   i32.store8
-  i32.const 35044192
+  i32.const 35044512
   i32.const 0
   i32.store8
-  i32.const 35044193
+  i32.const 35044513
   i32.const 0
   i32.store8
-  i32.const 35044194
+  i32.const 35044514
   i32.const 0
   i32.store8
-  i32.const 35044195
+  i32.const 35044515
   i32.const 0
   i32.store8
-  i32.const 35044196
+  i32.const 35044516
   i32.const 0
   i32.store8
-  i32.const 35044197
+  i32.const 35044517
   i32.const 0
   i32.store8
-  i32.const 35044198
+  i32.const 35044518
   i32.const 0
   i32.store8
-  i32.const 35044199
+  i32.const 35044519
   i32.const 0
   i32.store8
-  i32.const 35044200
+  i32.const 35044520
   i32.const 0
   i32.store8
-  i32.const 35044201
+  i32.const 35044521
   i32.const 0
   i32.store8
-  i32.const 35044202
+  i32.const 35044522
   i32.const 0
   i32.store8
-  i32.const 35044203
+  i32.const 35044523
   i32.const 0
   i32.store8
-  i32.const 35044204
+  i32.const 35044524
   i32.const 64
   i32.store8
-  i32.const 35044205
+  i32.const 35044525
   i32.const 0
   i32.store8
-  i32.const 35044206
+  i32.const 35044526
   i32.const 0
   i32.store8
-  i32.const 35044207
+  i32.const 35044527
   i32.const 0
   i32.store8
-  i32.const 35044208
+  i32.const 35044528
   i32.const 0
   i32.const 24
   memory.fill
-  i32.const 35044232
+  i32.const 35044552
   i32.const 0
   i32.store8
-  i32.const 35044233
+  i32.const 35044553
   i32.const 0
   i32.store8
-  i32.const 35044234
+  i32.const 35044554
   i32.const 0
   i32.store8
-  i32.const 35044235
+  i32.const 35044555
   i32.const 3
   i32.store8
-  i32.const 35044128
+  i32.const 35044448
   i32.const 0
   i32.store8
-  i32.const 35044129
+  i32.const 35044449
   i32.const 0
   i32.store8
-  i32.const 35044130
+  i32.const 35044450
   i32.const 0
   i32.store8
-  i32.const 35044131
+  i32.const 35044451
   i32.const 108
   i32.store8
   local.get $0
@@ -3237,7 +3581,7 @@
    local.set $3
   end
   local.get $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $2
   i32.const 0
@@ -3255,7 +3599,7 @@
   i32.const 4
   i32.add
   local.tee $4
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $2
   i32.const 109
@@ -3276,7 +3620,7 @@
   local.get $0
   if
    local.get $2
-   i32.const 35044096
+   i32.const 35044416
    i32.add
    local.tee $6
    i32.const 0
@@ -3294,7 +3638,7 @@
    i32.const 4
    i32.add
    local.tee $5
-   i32.const 35044096
+   i32.const 35044416
    i32.add
    local.tee $4
    i32.const 116
@@ -3312,7 +3656,7 @@
    i32.const 4
    i32.add
    local.tee $5
-   i32.const 35044096
+   i32.const 35044416
    i32.add
    local.tee $4
    i32.const 0
@@ -3330,25 +3674,7 @@
    i32.const 4
    i32.add
    local.tee $5
-   i32.const 35044096
-   i32.add
-   local.tee $4
-   i32.const 0
-   i32.store8
-   local.get $4
-   i32.const 0
-   i32.store8 offset=1
-   local.get $4
-   i32.const 0
-   i32.store8 offset=2
-   local.get $4
-   i32.const 1
-   i32.store8 offset=3
-   local.get $5
-   i32.const 4
-   i32.add
-   local.tee $5
-   i32.const 35044096
+   i32.const 35044416
    i32.add
    local.tee $4
    i32.const 0
@@ -3366,7 +3692,25 @@
    i32.const 4
    i32.add
    local.tee $5
-   i32.const 35044096
+   i32.const 35044416
+   i32.add
+   local.tee $4
+   i32.const 0
+   i32.store8
+   local.get $4
+   i32.const 0
+   i32.store8 offset=1
+   local.get $4
+   i32.const 0
+   i32.store8 offset=2
+   local.get $4
+   i32.const 1
+   i32.store8 offset=3
+   local.get $5
+   i32.const 4
+   i32.add
+   local.tee $5
+   i32.const 35044416
    i32.add
    local.tee $4
    i32.const 0
@@ -3384,7 +3728,7 @@
    i32.const 4
    i32.add
    local.tee $5
-   i32.const 35044096
+   i32.const 35044416
    i32.add
    local.tee $4
    i32.const 0
@@ -3402,7 +3746,7 @@
    i32.const 4
    i32.add
    local.tee $5
-   i32.const 35044096
+   i32.const 35044416
    i32.add
    local.tee $4
    i32.const 0
@@ -3446,7 +3790,7 @@
   local.get $1
   if
    local.get $2
-   i32.const 35044096
+   i32.const 35044416
    i32.add
    local.tee $7
    i32.const 0
@@ -3464,7 +3808,7 @@
    i32.const 4
    i32.add
    local.tee $6
-   i32.const 35044096
+   i32.const 35044416
    i32.add
    local.tee $5
    i32.const 116
@@ -3482,7 +3826,7 @@
    i32.const 4
    i32.add
    local.tee $6
-   i32.const 35044096
+   i32.const 35044416
    i32.add
    local.tee $5
    i32.const 0
@@ -3500,7 +3844,7 @@
    i32.const 4
    i32.add
    local.tee $6
-   i32.const 35044096
+   i32.const 35044416
    i32.add
    local.tee $5
    i32.const 0
@@ -3518,7 +3862,7 @@
    i32.const 4
    i32.add
    local.tee $6
-   i32.const 35044096
+   i32.const 35044416
    i32.add
    local.tee $5
    i32.const 0
@@ -3536,7 +3880,7 @@
    i32.const 4
    i32.add
    local.tee $6
-   i32.const 35044096
+   i32.const 35044416
    i32.add
    local.tee $5
    i32.const 0
@@ -3554,7 +3898,7 @@
    i32.const 4
    i32.add
    local.tee $6
-   i32.const 35044096
+   i32.const 35044416
    i32.add
    local.tee $5
    i32.const 0
@@ -3572,7 +3916,7 @@
    i32.const 4
    i32.add
    local.tee $6
-   i32.const 35044096
+   i32.const 35044416
    i32.add
    local.tee $5
    i32.const 0
@@ -3614,7 +3958,7 @@
    local.set $2
   end
   local.get $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $4
   local.get $2
@@ -3637,7 +3981,7 @@
   local.get $4
   local.get $3
   i32.store8 offset=3
-  i32.const 35044120
+  i32.const 35044440
   local.get $2
   i32.const 24
   i32.sub
@@ -3645,17 +3989,17 @@
   i32.const 24
   i32.shr_u
   i32.store8
-  i32.const 35044121
+  i32.const 35044441
   local.get $3
   i32.const 16
   i32.shr_u
   i32.store8
-  i32.const 35044122
+  i32.const 35044442
   local.get $3
   i32.const 8
   i32.shr_u
   i32.store8
-  i32.const 35044123
+  i32.const 35044443
   local.get $3
   i32.store8
   i32.const 0
@@ -3698,6 +4042,22 @@
   global.set $assembly/ts_demux/DemuxState.videoMdatLen
   i32.const 0
   global.set $assembly/ts_demux/DemuxState.audioMdatLen
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.curAuActive
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.curAuHasPts
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.curAuHasDts
+  i64.const 0
+  global.set $assembly/ts_demux/DemuxState.curAuPts90k
+  i64.const 0
+  global.set $assembly/ts_demux/DemuxState.curAuDts90k
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.collectingVideoHdr
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.videoHdrLen
+  i32.const 9
+  global.set $assembly/ts_demux/DemuxState.videoHdrTarget
   loop $while-continue|0
    local.get $2
    i32.const 188
@@ -3753,7 +4113,7 @@
     i32.and
     i32.const 0
     i32.ne
-    local.set $4
+    local.set $5
     local.get $2
     i32.const 36866
     i32.add
@@ -3764,7 +4124,7 @@
     i32.const 8
     i32.shl
     i32.or
-    local.set $5
+    local.set $6
     local.get $2
     i32.const 4
     i32.add
@@ -3781,7 +4141,7 @@
     i32.shr_u
     i32.const 3
     i32.and
-    local.tee $6
+    local.tee $4
     i32.const 2
     i32.and
     if
@@ -3803,7 +4163,7 @@
      i32.add
      local.set $1
     end
-    local.get $6
+    local.get $4
     i32.const 1
     i32.and
     local.get $1
@@ -3811,9 +4171,9 @@
     i32.lt_s
     i32.and
     if
-     local.get $5
+     local.get $6
      if
-      local.get $5
+      local.get $6
       global.get $assembly/ts_demux/DemuxState.pmtPid
       i32.eq
       global.get $assembly/ts_demux/DemuxState.pmtPid
@@ -3822,7 +4182,7 @@
       i32.and
       if
        block $__inlined_func$assembly/ts_demux/parsePmt$28
-        local.get $4
+        local.get $5
         if
          local.get $1
          local.get $3
@@ -3974,8 +4334,8 @@
        local.get $3
        local.get $1
        i32.sub
-       local.set $3
-       local.get $5
+       local.set $4
+       local.get $6
        global.get $assembly/ts_demux/DemuxState.videoPid
        i32.eq
        global.get $assembly/ts_demux/DemuxState.videoPid
@@ -3983,34 +4343,217 @@
        i32.ge_s
        i32.and
        if
-        global.get $assembly/ts_demux/DemuxState.videoPesLen
-        i32.const 0
-        i32.gt_s
-        local.get $4
-        i32.and
-        if
-         call $assembly/ts_demux/flushVideoPes
-        end
-        global.get $assembly/ts_demux/DemuxState.videoPesLen
-        local.get $3
-        i32.add
-        local.tee $4
-        i32.const 4194304
-        i32.le_s
-        if
-         global.get $assembly/ts_demux/DemuxState.videoPesLen
-         i32.const 16814080
-         i32.add
-         local.get $1
-         i32.const 36864
-         i32.add
-         local.get $3
-         memory.copy
+        block $__inlined_func$assembly/ts_demux/processVideoPacket
+         local.get $5
+         if
+          global.get $assembly/ts_demux/DemuxState.collectingVideoHdr
+          if
+           call $assembly/ts_demux/commitVideoPesHeader
+          end
+          i32.const 1
+          global.set $assembly/ts_demux/DemuxState.collectingVideoHdr
+          i32.const 0
+          global.set $assembly/ts_demux/DemuxState.videoHdrLen
+          i32.const 9
+          global.set $assembly/ts_demux/DemuxState.videoHdrTarget
+         end
          local.get $4
-         global.set $assembly/ts_demux/DemuxState.videoPesLen
+         i32.const 0
+         i32.gt_s
+         i32.const 0
+         global.get $assembly/ts_demux/DemuxState.collectingVideoHdr
+         select
+         if
+          global.get $assembly/ts_demux/DemuxState.videoHdrLen
+          i32.const 9
+          i32.lt_s
+          if
+           global.get $assembly/ts_demux/DemuxState.videoHdrLen
+           i32.const 21271040
+           i32.add
+           local.get $1
+           i32.const 36864
+           i32.add
+           local.get $4
+           i32.const 9
+           global.get $assembly/ts_demux/DemuxState.videoHdrLen
+           i32.sub
+           local.tee $3
+           local.get $3
+           local.get $4
+           i32.gt_s
+           select
+           local.tee $3
+           memory.copy
+           global.get $assembly/ts_demux/DemuxState.videoHdrLen
+           local.get $3
+           i32.add
+           global.set $assembly/ts_demux/DemuxState.videoHdrLen
+           local.get $1
+           local.get $3
+           i32.add
+           local.set $1
+           local.get $4
+           local.get $3
+           i32.sub
+           local.set $4
+           global.get $assembly/ts_demux/DemuxState.videoHdrLen
+           i32.const 9
+           i32.ge_s
+           if
+            i32.const 21271040
+            i32.load8_u
+            if (result i32)
+             i32.const 1
+            else
+             i32.const 21271041
+             i32.load8_u
+            end
+            if (result i32)
+             i32.const 1
+            else
+             i32.const 21271042
+             i32.load8_u
+             i32.const 1
+             i32.ne
+            end
+            if
+             i32.const 0
+             global.set $assembly/ts_demux/DemuxState.collectingVideoHdr
+             i32.const 0
+             global.set $assembly/ts_demux/DemuxState.videoHdrLen
+             br $__inlined_func$assembly/ts_demux/processVideoPacket
+            end
+            i32.const 21271048
+            i32.load8_u
+            i32.const 14
+            i32.add
+            local.set $3
+            i32.const 21271045
+            i32.load8_u
+            i32.const 21271044
+            i32.load8_u
+            i32.const 8
+            i32.shl
+            i32.or
+            local.tee $5
+            if
+             local.get $3
+             local.get $5
+             i32.const 6
+             i32.add
+             local.tee $5
+             local.get $3
+             local.get $5
+             i32.lt_s
+             select
+             local.set $3
+            end
+            i32.const 320
+            local.get $3
+            local.get $3
+            i32.const 320
+            i32.ge_s
+            select
+            global.set $assembly/ts_demux/DemuxState.videoHdrTarget
+           end
+          end
+          local.get $4
+          i32.const 0
+          i32.gt_s
+          i32.const 0
+          global.get $assembly/ts_demux/DemuxState.collectingVideoHdr
+          select
+          if
+           local.get $4
+           global.get $assembly/ts_demux/DemuxState.videoHdrTarget
+           global.get $assembly/ts_demux/DemuxState.videoHdrLen
+           i32.sub
+           local.tee $3
+           local.get $3
+           local.get $4
+           i32.gt_s
+           select
+           local.tee $3
+           i32.const 0
+           i32.gt_s
+           if
+            global.get $assembly/ts_demux/DemuxState.videoHdrLen
+            i32.const 21271040
+            i32.add
+            local.get $1
+            i32.const 36864
+            i32.add
+            local.get $3
+            memory.copy
+            global.get $assembly/ts_demux/DemuxState.videoHdrLen
+            local.get $3
+            i32.add
+            global.set $assembly/ts_demux/DemuxState.videoHdrLen
+            local.get $4
+            local.get $3
+            i32.sub
+            local.set $4
+            local.get $1
+            local.get $3
+            i32.add
+            local.set $1
+           end
+          end
+          global.get $assembly/ts_demux/DemuxState.videoHdrLen
+          global.get $assembly/ts_demux/DemuxState.videoHdrTarget
+          i32.ge_s
+          i32.const 0
+          global.get $assembly/ts_demux/DemuxState.collectingVideoHdr
+          select
+          if
+           call $assembly/ts_demux/commitVideoPesHeader
+          end
+         end
+         local.get $4
+         i32.const 0
+         i32.gt_s
+         local.tee $3
+         i32.const 0
+         i32.const 0
+         global.get $assembly/ts_demux/DemuxState.curAuActive
+         global.get $assembly/ts_demux/DemuxState.collectingVideoHdr
+         select
+         select
+         i32.const 0
+         local.get $3
+         select
+         if
+          local.get $4
+          i32.const 4194304
+          global.get $assembly/ts_demux/DemuxState.videoPesLen
+          i32.sub
+          local.tee $3
+          local.get $3
+          local.get $4
+          i32.gt_s
+          select
+          local.tee $3
+          i32.const 0
+          i32.gt_s
+          if
+           global.get $assembly/ts_demux/DemuxState.videoPesLen
+           i32.const 16814080
+           i32.add
+           local.get $1
+           i32.const 36864
+           i32.add
+           local.get $3
+           memory.copy
+           global.get $assembly/ts_demux/DemuxState.videoPesLen
+           local.get $3
+           i32.add
+           global.set $assembly/ts_demux/DemuxState.videoPesLen
+          end
+         end
         end
        else
-        local.get $5
+        local.get $6
         global.get $assembly/ts_demux/DemuxState.audioPid
         i32.eq
         global.get $assembly/ts_demux/DemuxState.audioPid
@@ -4021,15 +4564,15 @@
          global.get $assembly/ts_demux/DemuxState.audioPesLen
          i32.const 0
          i32.gt_s
-         local.get $4
+         local.get $5
          i32.and
          if
           call $assembly/ts_demux/flushAudioPes
          end
          global.get $assembly/ts_demux/DemuxState.audioPesLen
-         local.get $3
+         local.get $4
          i32.add
-         local.tee $4
+         local.tee $3
          i32.const 262144
          i32.le_s
          if
@@ -4039,9 +4582,9 @@
           local.get $1
           i32.const 36864
           i32.add
-          local.get $3
-          memory.copy
           local.get $4
+          memory.copy
+          local.get $3
           global.set $assembly/ts_demux/DemuxState.audioPesLen
          end
         end
@@ -4049,7 +4592,7 @@
       end
      else
       block $__inlined_func$assembly/ts_demux/parsePat$27
-       local.get $4
+       local.get $5
        if
         local.get $1
         local.get $3
@@ -4155,6 +4698,10 @@
     br $while-continue|0
    end
   end
+  global.get $assembly/ts_demux/DemuxState.collectingVideoHdr
+  if
+   call $assembly/ts_demux/commitVideoPesHeader
+  end
   global.get $assembly/ts_demux/DemuxState.videoPesLen
   i32.const 0
   i32.gt_s
@@ -4191,6 +4738,22 @@
   global.set $assembly/ts_demux/DemuxState.videoMdatLen
   i32.const 0
   global.set $assembly/ts_demux/DemuxState.audioMdatLen
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.curAuActive
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.curAuHasPts
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.curAuHasDts
+  i64.const 0
+  global.set $assembly/ts_demux/DemuxState.curAuPts90k
+  i64.const 0
+  global.set $assembly/ts_demux/DemuxState.curAuDts90k
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.collectingVideoHdr
+  i32.const 0
+  global.set $assembly/ts_demux/DemuxState.videoHdrLen
+  i32.const 9
+  global.set $assembly/ts_demux/DemuxState.videoHdrTarget
   i32.const -1
   global.set $assembly/ts_demux/DemuxState.videoPid
   i32.const 257
@@ -4577,70 +5140,11 @@
  (func $assembly/index/secure_wipe
   i32.const 1024
   i32.const 0
-  i32.const 51828480
+  i32.const 51828800
   memory.fill
   i32.const 3072
   global.set $assembly/arena/Arena.current
-  i32.const -1
-  global.set $assembly/ts_demux/DemuxState.pmtPid
-  i32.const -1
-  global.set $assembly/ts_demux/DemuxState.videoPid
-  i32.const -1
-  global.set $assembly/ts_demux/DemuxState.audioPid
-  i32.const 0
-  global.set $assembly/ts_demux/DemuxState.videoPesLen
-  i32.const 0
-  global.set $assembly/ts_demux/DemuxState.audioPesLen
-  i32.const 0
-  global.set $assembly/ts_demux/DemuxState.spsLen
-  i32.const 0
-  global.set $assembly/ts_demux/DemuxState.ppsLen
-  i32.const 2
-  global.set $assembly/ts_demux/DemuxState.audioProfile
-  i32.const 3
-  global.set $assembly/ts_demux/DemuxState.audioFreqIdx
-  i32.const 2
-  global.set $assembly/ts_demux/DemuxState.audioChannels
-  i32.const 48000
-  global.set $assembly/ts_demux/DemuxState.audioSampleRate
-  i32.const 0
-  global.set $assembly/ts_demux/DemuxState.hasAudioConfig
-  i32.const 1
-  global.set $assembly/ts_demux/DemuxState.initDirty
-  i32.const 0
-  global.set $assembly/ts_demux/DemuxState.processedPackets
-  i32.const 0
-  global.set $assembly/ts_demux/DemuxState.keyframeCount
-  i64.const 0
-  global.set $assembly/ts_demux/DemuxState.lastPts90k
-  i64.const 0
-  global.set $assembly/ts_demux/DemuxState.lastVideoPts90k
-  i64.const 0
-  global.set $assembly/ts_demux/DemuxState.lastVideoDts90k
-  i32.const 0
-  global.set $assembly/ts_demux/DemuxState.hasVideoDts
-  i32.const 3000
-  global.set $assembly/ts_demux/DemuxState.lastVideoDur
-  i64.const 0
-  global.set $assembly/ts_demux/DemuxState.expectedAudioPts90k
-  i32.const 0
-  global.set $assembly/ts_demux/DemuxState.videoSampleCount
-  i32.const 0
-  global.set $assembly/ts_demux/DemuxState.audioSampleCount
-  i32.const 0
-  global.set $assembly/ts_demux/DemuxState.videoMdatLen
-  i32.const 0
-  global.set $assembly/ts_demux/DemuxState.audioMdatLen
-  i32.const 66
-  global.set $assembly/bitstream/SpsMetadata.profile
-  i32.const 224
-  global.set $assembly/bitstream/SpsMetadata.compat
-  i32.const 30
-  global.set $assembly/bitstream/SpsMetadata.level
-  i32.const 1280
-  global.set $assembly/bitstream/SpsMetadata.width
-  i32.const 720
-  global.set $assembly/bitstream/SpsMetadata.height
+  call $assembly/ts_demux/DemuxState.reset
   i32.const 1
   global.set $assembly/fmp4_mux/MuxState.seqNumber
   i32.const 0
@@ -4655,66 +5159,7 @@
   global.set $assembly/fmp4_mux/MuxState.initHasAudio
  )
  (func $assembly/index/resetState
-  i32.const -1
-  global.set $assembly/ts_demux/DemuxState.pmtPid
-  i32.const -1
-  global.set $assembly/ts_demux/DemuxState.videoPid
-  i32.const -1
-  global.set $assembly/ts_demux/DemuxState.audioPid
-  i32.const 0
-  global.set $assembly/ts_demux/DemuxState.videoPesLen
-  i32.const 0
-  global.set $assembly/ts_demux/DemuxState.audioPesLen
-  i32.const 0
-  global.set $assembly/ts_demux/DemuxState.spsLen
-  i32.const 0
-  global.set $assembly/ts_demux/DemuxState.ppsLen
-  i32.const 2
-  global.set $assembly/ts_demux/DemuxState.audioProfile
-  i32.const 3
-  global.set $assembly/ts_demux/DemuxState.audioFreqIdx
-  i32.const 2
-  global.set $assembly/ts_demux/DemuxState.audioChannels
-  i32.const 48000
-  global.set $assembly/ts_demux/DemuxState.audioSampleRate
-  i32.const 0
-  global.set $assembly/ts_demux/DemuxState.hasAudioConfig
-  i32.const 1
-  global.set $assembly/ts_demux/DemuxState.initDirty
-  i32.const 0
-  global.set $assembly/ts_demux/DemuxState.processedPackets
-  i32.const 0
-  global.set $assembly/ts_demux/DemuxState.keyframeCount
-  i64.const 0
-  global.set $assembly/ts_demux/DemuxState.lastPts90k
-  i64.const 0
-  global.set $assembly/ts_demux/DemuxState.lastVideoPts90k
-  i64.const 0
-  global.set $assembly/ts_demux/DemuxState.lastVideoDts90k
-  i32.const 0
-  global.set $assembly/ts_demux/DemuxState.hasVideoDts
-  i32.const 3000
-  global.set $assembly/ts_demux/DemuxState.lastVideoDur
-  i64.const 0
-  global.set $assembly/ts_demux/DemuxState.expectedAudioPts90k
-  i32.const 0
-  global.set $assembly/ts_demux/DemuxState.videoSampleCount
-  i32.const 0
-  global.set $assembly/ts_demux/DemuxState.audioSampleCount
-  i32.const 0
-  global.set $assembly/ts_demux/DemuxState.videoMdatLen
-  i32.const 0
-  global.set $assembly/ts_demux/DemuxState.audioMdatLen
-  i32.const 66
-  global.set $assembly/bitstream/SpsMetadata.profile
-  i32.const 224
-  global.set $assembly/bitstream/SpsMetadata.compat
-  i32.const 30
-  global.set $assembly/bitstream/SpsMetadata.level
-  i32.const 1280
-  global.set $assembly/bitstream/SpsMetadata.width
-  i32.const 720
-  global.set $assembly/bitstream/SpsMetadata.height
+  call $assembly/ts_demux/DemuxState.reset
   i32.const 1
   global.set $assembly/fmp4_mux/MuxState.seqNumber
   i32.const 0
@@ -4749,7 +5194,7 @@
   call $assembly/index/runRemuxFromParams
  )
  (func $assembly/index/getSpectrumOutPtr (result i32)
-  i32.const 21412352
+  i32.const 21412672
  )
  (func $assembly/index/getParamOutPtr (result i32)
   i32.const 2048
@@ -4758,7 +5203,7 @@
   i32.const 1024
  )
  (func $assembly/index/getMediaSegmentPtr (result i32)
-  i32.const 35052288
+  i32.const 35052608
  )
  (func $assembly/index/getMediaSegmentLen (result i32)
   i32.const 2056
@@ -4771,7 +5216,7 @@
   i32.const 36864
  )
  (func $assembly/index/getInitSegmentPtr (result i32)
-  i32.const 35044096
+  i32.const 35044416
  )
  (func $assembly/index/getInitSegmentLen (result i32)
   i32.const 2052
@@ -4993,7 +5438,7 @@
     local.get $4
     i32.const 2
     i32.shl
-    i32.const 21412352
+    i32.const 21412672
     i32.add
     local.tee $1
     f32.load
@@ -5042,929 +5487,86 @@
   (local $1 i32)
   (local $2 i32)
   (local $3 i32)
-  i32.const 35044236
+  i32.const 35044556
   i32.const 0
   i32.store8
-  i32.const 35044237
+  i32.const 35044557
   i32.const 0
   i32.store8
-  i32.const 35044238
+  i32.const 35044558
   i32.const 0
   i32.store8
-  i32.const 35044239
+  i32.const 35044559
   i32.const 0
   i32.store8
-  i32.const 35044240
+  i32.const 35044560
   i32.const 116
   i32.store8
-  i32.const 35044241
+  i32.const 35044561
   i32.const 114
   i32.store8
-  i32.const 35044242
+  i32.const 35044562
   i32.const 97
   i32.store8
-  i32.const 35044243
+  i32.const 35044563
   i32.const 107
   i32.store8
-  i32.const 35044244
+  i32.const 35044564
   i32.const 0
   i32.store8
-  i32.const 35044245
+  i32.const 35044565
   i32.const 0
   i32.store8
-  i32.const 35044246
+  i32.const 35044566
   i32.const 0
   i32.store8
-  i32.const 35044247
+  i32.const 35044567
   i32.const 0
   i32.store8
-  i32.const 35044248
+  i32.const 35044568
   i32.const 116
   i32.store8
-  i32.const 35044249
+  i32.const 35044569
   i32.const 107
   i32.store8
-  i32.const 35044250
+  i32.const 35044570
   i32.const 104
   i32.store8
-  i32.const 35044251
+  i32.const 35044571
   i32.const 100
   i32.store8
-  i32.const 35044252
+  i32.const 35044572
   i32.const 0
   i32.store8
-  i32.const 35044253
+  i32.const 35044573
   i32.const 0
   i32.store8
-  i32.const 35044254
+  i32.const 35044574
   i32.const 0
   i32.store8
-  i32.const 35044255
+  i32.const 35044575
   i32.const 7
   i32.store8
-  i32.const 35044256
+  i32.const 35044576
   i32.const 0
   i32.store8
-  i32.const 35044257
+  i32.const 35044577
   i32.const 0
   i32.store8
-  i32.const 35044258
+  i32.const 35044578
   i32.const 0
   i32.store8
-  i32.const 35044259
-  i32.const 0
-  i32.store8
-  i32.const 35044260
-  i32.const 0
-  i32.store8
-  i32.const 35044261
-  i32.const 0
-  i32.store8
-  i32.const 35044262
-  i32.const 0
-  i32.store8
-  i32.const 35044263
-  i32.const 0
-  i32.store8
-  i32.const 35044264
-  i32.const 0
-  i32.store8
-  i32.const 35044265
-  i32.const 0
-  i32.store8
-  i32.const 35044266
-  i32.const 0
-  i32.store8
-  i32.const 35044267
-  i32.const 1
-  i32.store8
-  i32.const 35044268
-  i32.const 0
-  i32.store8
-  i32.const 35044269
-  i32.const 0
-  i32.store8
-  i32.const 35044270
-  i32.const 0
-  i32.store8
-  i32.const 35044271
-  i32.const 0
-  i32.store8
-  i32.const 35044272
-  i32.const 0
-  i32.store8
-  i32.const 35044273
-  i32.const 0
-  i32.store8
-  i32.const 35044274
-  i32.const 0
-  i32.store8
-  i32.const 35044275
-  i32.const 0
-  i32.store8
-  i32.const 35044276
-  i64.const 0
-  i64.store align=1
-  i32.const 35044284
-  i32.const 0
-  i32.store8
-  i32.const 35044285
-  i32.const 0
-  i32.store8
-  i32.const 35044286
-  i32.const 0
-  i32.store8
-  i32.const 35044287
-  i32.const 0
-  i32.store8
-  i32.const 35044288
-  i32.const 0
-  i32.store8
-  i32.const 35044289
-  i32.const 0
-  i32.store8
-  i32.const 35044290
-  i32.const 0
-  i32.store8
-  i32.const 35044291
-  i32.const 0
-  i32.store8
-  i32.const 35044292
-  i32.const 0
-  i32.store8
-  i32.const 35044293
-  i32.const 1
-  i32.store8
-  i32.const 35044294
-  i32.const 0
-  i32.store8
-  i32.const 35044295
-  i32.const 0
-  i32.store8
-  i32.const 35044296
-  i32.const 0
-  i32.store8
-  i32.const 35044297
-  i32.const 0
-  i32.store8
-  i32.const 35044298
-  i32.const 0
-  i32.store8
-  i32.const 35044299
-  i32.const 0
-  i32.store8
-  i32.const 35044300
-  i32.const 0
-  i32.store8
-  i32.const 35044301
-  i32.const 0
-  i32.store8
-  i32.const 35044302
-  i32.const 0
-  i32.store8
-  i32.const 35044303
-  i32.const 0
-  i32.store8
-  i32.const 35044304
-  i32.const 0
-  i32.store8
-  i32.const 35044305
-  i32.const 0
-  i32.store8
-  i32.const 35044306
-  i32.const 0
-  i32.store8
-  i32.const 35044307
-  i32.const 0
-  i32.store8
-  i32.const 35044308
-  i32.const 0
-  i32.store8
-  i32.const 35044309
-  i32.const 1
-  i32.store8
-  i32.const 35044310
-  i32.const 0
-  i32.store8
-  i32.const 35044311
-  i32.const 0
-  i32.store8
-  i32.const 35044312
-  i32.const 0
-  i32.store8
-  i32.const 35044313
-  i32.const 0
-  i32.store8
-  i32.const 35044314
-  i32.const 0
-  i32.store8
-  i32.const 35044315
-  i32.const 0
-  i32.store8
-  i32.const 35044316
-  i32.const 0
-  i32.store8
-  i32.const 35044317
-  i32.const 0
-  i32.store8
-  i32.const 35044318
-  i32.const 0
-  i32.store8
-  i32.const 35044319
-  i32.const 0
-  i32.store8
-  i32.const 35044320
-  i32.const 0
-  i32.store8
-  i32.const 35044321
-  i32.const 0
-  i32.store8
-  i32.const 35044322
-  i32.const 0
-  i32.store8
-  i32.const 35044323
-  i32.const 0
-  i32.store8
-  i32.const 35044324
-  i32.const 64
-  i32.store8
-  i32.const 35044325
-  i32.const 0
-  i32.store8
-  i32.const 35044326
-  i32.const 0
-  i32.store8
-  i32.const 35044327
-  i32.const 0
-  i32.store8
-  i32.const 35044328
-  global.get $assembly/bitstream/SpsMetadata.width
-  i32.const 16
-  i32.shl
-  local.tee $0
-  i32.const 24
-  i32.shr_u
-  i32.store8
-  i32.const 35044329
-  local.get $0
-  i32.const 16
-  i32.shr_u
-  i32.store8
-  i32.const 35044330
-  local.get $0
-  i32.const 8
-  i32.shr_u
-  i32.store8
-  i32.const 35044331
-  local.get $0
-  i32.store8
-  i32.const 35044332
-  global.get $assembly/bitstream/SpsMetadata.height
-  i32.const 16
-  i32.shl
-  local.tee $0
-  i32.const 24
-  i32.shr_u
-  i32.store8
-  i32.const 35044333
-  local.get $0
-  i32.const 16
-  i32.shr_u
-  i32.store8
-  i32.const 35044334
-  local.get $0
-  i32.const 8
-  i32.shr_u
-  i32.store8
-  i32.const 35044335
-  local.get $0
-  i32.store8
-  i32.const 35044244
-  i32.const 0
-  i32.store8
-  i32.const 35044245
-  i32.const 0
-  i32.store8
-  i32.const 35044246
-  i32.const 0
-  i32.store8
-  i32.const 35044247
-  i32.const 92
-  i32.store8
-  i32.const 35044336
-  i32.const 0
-  i32.store8
-  i32.const 35044337
-  i32.const 0
-  i32.store8
-  i32.const 35044338
-  i32.const 0
-  i32.store8
-  i32.const 35044339
-  i32.const 0
-  i32.store8
-  i32.const 35044340
-  i32.const 109
-  i32.store8
-  i32.const 35044341
-  i32.const 100
-  i32.store8
-  i32.const 35044342
-  i32.const 105
-  i32.store8
-  i32.const 35044343
-  i32.const 97
-  i32.store8
-  i32.const 35044344
-  i32.const 0
-  i32.store8
-  i32.const 35044345
-  i32.const 0
-  i32.store8
-  i32.const 35044346
-  i32.const 0
-  i32.store8
-  i32.const 35044347
-  i32.const 0
-  i32.store8
-  i32.const 35044348
-  i32.const 109
-  i32.store8
-  i32.const 35044349
-  i32.const 100
-  i32.store8
-  i32.const 35044350
-  i32.const 104
-  i32.store8
-  i32.const 35044351
-  i32.const 100
-  i32.store8
-  i32.const 35044352
-  i32.const 0
-  i32.store8
-  i32.const 35044353
-  i32.const 0
-  i32.store8
-  i32.const 35044354
-  i32.const 0
-  i32.store8
-  i32.const 35044355
-  i32.const 0
-  i32.store8
-  i32.const 35044356
-  i32.const 0
-  i32.store8
-  i32.const 35044357
-  i32.const 0
-  i32.store8
-  i32.const 35044358
-  i32.const 0
-  i32.store8
-  i32.const 35044359
-  i32.const 0
-  i32.store8
-  i32.const 35044360
-  i32.const 0
-  i32.store8
-  i32.const 35044361
-  i32.const 0
-  i32.store8
-  i32.const 35044362
-  i32.const 0
-  i32.store8
-  i32.const 35044363
-  i32.const 0
-  i32.store8
-  i32.const 35044364
-  i32.const 0
-  i32.store8
-  i32.const 35044365
-  i32.const 1
-  i32.store8
-  i32.const 35044366
-  i32.const 95
-  i32.store8
-  i32.const 35044367
-  i32.const 144
-  i32.store8
-  i32.const 35044368
-  i32.const 0
-  i32.store8
-  i32.const 35044369
-  i32.const 0
-  i32.store8
-  i32.const 35044370
-  i32.const 0
-  i32.store8
-  i32.const 35044371
-  i32.const 0
-  i32.store8
-  i32.const 35044372
-  i32.const 85
-  i32.store8
-  i32.const 35044373
-  i32.const 196
-  i32.store8
-  i32.const 35044374
-  i32.const 0
-  i32.store8
-  i32.const 35044375
-  i32.const 0
-  i32.store8
-  i32.const 35044344
-  i32.const 0
-  i32.store8
-  i32.const 35044345
-  i32.const 0
-  i32.store8
-  i32.const 35044346
-  i32.const 0
-  i32.store8
-  i32.const 35044347
-  i32.const 32
-  i32.store8
-  i32.const 35044376
-  i32.const 0
-  i32.store8
-  i32.const 35044377
-  i32.const 0
-  i32.store8
-  i32.const 35044378
-  i32.const 0
-  i32.store8
-  i32.const 35044379
-  i32.const 0
-  i32.store8
-  i32.const 35044380
-  i32.const 104
-  i32.store8
-  i32.const 35044381
-  i32.const 100
-  i32.store8
-  i32.const 35044382
-  i32.const 108
-  i32.store8
-  i32.const 35044383
-  i32.const 114
-  i32.store8
-  i32.const 35044384
-  i32.const 0
-  i32.store8
-  i32.const 35044385
-  i32.const 0
-  i32.store8
-  i32.const 35044386
-  i32.const 0
-  i32.store8
-  i32.const 35044387
-  i32.const 0
-  i32.store8
-  i32.const 35044388
-  i32.const 0
-  i32.store8
-  i32.const 35044389
-  i32.const 0
-  i32.store8
-  i32.const 35044390
-  i32.const 0
-  i32.store8
-  i32.const 35044391
-  i32.const 0
-  i32.store8
-  i32.const 35044392
-  i32.const 118
-  i32.store8
-  i32.const 35044393
-  i32.const 105
-  i32.store8
-  i32.const 35044394
-  i32.const 100
-  i32.store8
-  i32.const 35044395
-  i32.const 101
-  i32.store8
-  i32.const 35044396
-  i32.const 0
-  i32.const 12
-  memory.fill
-  i32.const 35044408
-  i32.const 0
-  i32.store8
-  i32.const 35044376
-  i32.const 0
-  i32.store8
-  i32.const 35044377
-  i32.const 0
-  i32.store8
-  i32.const 35044378
-  i32.const 0
-  i32.store8
-  i32.const 35044379
-  i32.const 33
-  i32.store8
-  i32.const 35044409
-  i32.const 0
-  i32.store8
-  i32.const 35044410
-  i32.const 0
-  i32.store8
-  i32.const 35044411
-  i32.const 0
-  i32.store8
-  i32.const 35044412
-  i32.const 0
-  i32.store8
-  i32.const 35044413
-  i32.const 109
-  i32.store8
-  i32.const 35044414
-  i32.const 105
-  i32.store8
-  i32.const 35044415
-  i32.const 110
-  i32.store8
-  i32.const 35044416
-  i32.const 102
-  i32.store8
-  i32.const 35044417
-  i32.const 0
-  i32.store8
-  i32.const 35044418
-  i32.const 0
-  i32.store8
-  i32.const 35044419
-  i32.const 0
-  i32.store8
-  i32.const 35044420
-  i32.const 0
-  i32.store8
-  i32.const 35044421
-  i32.const 118
-  i32.store8
-  i32.const 35044422
-  i32.const 109
-  i32.store8
-  i32.const 35044423
-  i32.const 104
-  i32.store8
-  i32.const 35044424
-  i32.const 100
-  i32.store8
-  i32.const 35044425
-  i32.const 0
-  i32.store8
-  i32.const 35044426
-  i32.const 0
-  i32.store8
-  i32.const 35044427
-  i32.const 0
-  i32.store8
-  i32.const 35044428
-  i32.const 1
-  i32.store8
-  i32.const 35044429
-  i64.const 0
-  i64.store align=1
-  i32.const 35044417
-  i32.const 0
-  i32.store8
-  i32.const 35044418
-  i32.const 0
-  i32.store8
-  i32.const 35044419
-  i32.const 0
-  i32.store8
-  i32.const 35044420
-  i32.const 20
-  i32.store8
-  i32.const 35044437
-  i32.const 0
-  i32.store8
-  i32.const 35044438
-  i32.const 0
-  i32.store8
-  i32.const 35044439
-  i32.const 0
-  i32.store8
-  i32.const 35044440
-  i32.const 0
-  i32.store8
-  i32.const 35044441
-  i32.const 100
-  i32.store8
-  i32.const 35044442
-  i32.const 105
-  i32.store8
-  i32.const 35044443
-  i32.const 110
-  i32.store8
-  i32.const 35044444
-  i32.const 102
-  i32.store8
-  i32.const 35044445
-  i32.const 0
-  i32.store8
-  i32.const 35044446
-  i32.const 0
-  i32.store8
-  i32.const 35044447
-  i32.const 0
-  i32.store8
-  i32.const 35044448
-  i32.const 0
-  i32.store8
-  i32.const 35044449
-  i32.const 100
-  i32.store8
-  i32.const 35044450
-  i32.const 114
-  i32.store8
-  i32.const 35044451
-  i32.const 101
-  i32.store8
-  i32.const 35044452
-  i32.const 102
-  i32.store8
-  i32.const 35044453
-  i32.const 0
-  i32.store8
-  i32.const 35044454
-  i32.const 0
-  i32.store8
-  i32.const 35044455
-  i32.const 0
-  i32.store8
-  i32.const 35044456
-  i32.const 0
-  i32.store8
-  i32.const 35044457
-  i32.const 0
-  i32.store8
-  i32.const 35044458
-  i32.const 0
-  i32.store8
-  i32.const 35044459
-  i32.const 0
-  i32.store8
-  i32.const 35044460
-  i32.const 1
-  i32.store8
-  i32.const 35044461
-  i32.const 0
-  i32.store8
-  i32.const 35044462
-  i32.const 0
-  i32.store8
-  i32.const 35044463
-  i32.const 0
-  i32.store8
-  i32.const 35044464
-  i32.const 0
-  i32.store8
-  i32.const 35044465
-  i32.const 117
-  i32.store8
-  i32.const 35044466
-  i32.const 114
-  i32.store8
-  i32.const 35044467
-  i32.const 108
-  i32.store8
-  i32.const 35044468
-  i32.const 32
-  i32.store8
-  i32.const 35044469
-  i32.const 0
-  i32.store8
-  i32.const 35044470
-  i32.const 0
-  i32.store8
-  i32.const 35044471
-  i32.const 0
-  i32.store8
-  i32.const 35044472
-  i32.const 1
-  i32.store8
-  i32.const 35044461
-  i32.const 0
-  i32.store8
-  i32.const 35044462
-  i32.const 0
-  i32.store8
-  i32.const 35044463
-  i32.const 0
-  i32.store8
-  i32.const 35044464
-  i32.const 12
-  i32.store8
-  i32.const 35044445
-  i32.const 0
-  i32.store8
-  i32.const 35044446
-  i32.const 0
-  i32.store8
-  i32.const 35044447
-  i32.const 0
-  i32.store8
-  i32.const 35044448
-  i32.const 28
-  i32.store8
-  i32.const 35044437
-  i32.const 0
-  i32.store8
-  i32.const 35044438
-  i32.const 0
-  i32.store8
-  i32.const 35044439
-  i32.const 0
-  i32.store8
-  i32.const 35044440
-  i32.const 36
-  i32.store8
-  i32.const 35044473
-  i32.const 0
-  i32.store8
-  i32.const 35044474
-  i32.const 0
-  i32.store8
-  i32.const 35044475
-  i32.const 0
-  i32.store8
-  i32.const 35044476
-  i32.const 0
-  i32.store8
-  i32.const 35044477
-  i32.const 115
-  i32.store8
-  i32.const 35044478
-  i32.const 116
-  i32.store8
-  i32.const 35044479
-  i32.const 98
-  i32.store8
-  i32.const 35044480
-  i32.const 108
-  i32.store8
-  i32.const 35044481
-  i32.const 0
-  i32.store8
-  i32.const 35044482
-  i32.const 0
-  i32.store8
-  i32.const 35044483
-  i32.const 0
-  i32.store8
-  i32.const 35044484
-  i32.const 0
-  i32.store8
-  i32.const 35044485
-  i32.const 115
-  i32.store8
-  i32.const 35044486
-  i32.const 116
-  i32.store8
-  i32.const 35044487
-  i32.const 115
-  i32.store8
-  i32.const 35044488
-  i32.const 100
-  i32.store8
-  i32.const 35044489
-  i32.const 0
-  i32.store8
-  i32.const 35044490
-  i32.const 0
-  i32.store8
-  i32.const 35044491
-  i32.const 0
-  i32.store8
-  i32.const 35044492
-  i32.const 0
-  i32.store8
-  i32.const 35044493
-  i32.const 0
-  i32.store8
-  i32.const 35044494
-  i32.const 0
-  i32.store8
-  i32.const 35044495
-  i32.const 0
-  i32.store8
-  i32.const 35044496
-  i32.const 1
-  i32.store8
-  i32.const 35044497
-  i32.const 0
-  i32.store8
-  i32.const 35044498
-  i32.const 0
-  i32.store8
-  i32.const 35044499
-  i32.const 0
-  i32.store8
-  i32.const 35044500
-  i32.const 0
-  i32.store8
-  i32.const 35044501
-  i32.const 97
-  i32.store8
-  i32.const 35044502
-  i32.const 118
-  i32.store8
-  i32.const 35044503
-  i32.const 99
-  i32.store8
-  i32.const 35044504
-  i32.const 49
-  i32.store8
-  i32.const 35044505
-  i32.const 0
-  i32.const 6
-  memory.fill
-  i32.const 35044511
-  i32.const 0
-  i32.store8
-  i32.const 35044512
-  i32.const 1
-  i32.store8
-  i32.const 35044513
-  v128.const i32x4 0x00000000 0x00000000 0x00000000 0x00000000
-  v128.store align=1
-  i32.const 35044529
-  global.get $assembly/bitstream/SpsMetadata.width
-  local.tee $0
-  i32.const 8
-  i32.shr_u
-  i32.store8
-  i32.const 35044530
-  local.get $0
-  i32.store8
-  i32.const 35044531
-  global.get $assembly/bitstream/SpsMetadata.height
-  local.tee $0
-  i32.const 8
-  i32.shr_u
-  i32.store8
-  i32.const 35044532
-  local.get $0
-  i32.store8
-  i32.const 35044533
-  i32.const 0
-  i32.store8
-  i32.const 35044534
-  i32.const 72
-  i32.store8
-  i32.const 35044535
-  i32.const 0
-  i32.store8
-  i32.const 35044536
-  i32.const 0
-  i32.store8
-  i32.const 35044537
-  i32.const 0
-  i32.store8
-  i32.const 35044538
-  i32.const 72
-  i32.store8
-  i32.const 35044539
-  i32.const 0
-  i32.store8
-  i32.const 35044540
-  i32.const 0
-  i32.store8
-  i32.const 35044541
-  i32.const 0
-  i32.store8
-  i32.const 35044542
-  i32.const 0
-  i32.store8
-  i32.const 35044543
-  i32.const 0
-  i32.store8
-  i32.const 35044544
-  i32.const 0
-  i32.store8
-  i32.const 35044545
-  i32.const 0
-  i32.store8
-  i32.const 35044546
-  i32.const 1
-  i32.store8
-  i32.const 35044547
-  i32.const 0
-  i32.const 32
-  memory.fill
   i32.const 35044579
   i32.const 0
   i32.store8
   i32.const 35044580
-  i32.const 24
+  i32.const 0
   i32.store8
   i32.const 35044581
-  i32.const 255
+  i32.const 0
   i32.store8
   i32.const 35044582
-  i32.const 255
+  i32.const 0
   i32.store8
   i32.const 35044583
   i32.const 0
@@ -5979,46 +5581,889 @@
   i32.const 0
   i32.store8
   i32.const 35044587
-  i32.const 97
-  i32.store8
-  i32.const 35044588
-  i32.const 118
-  i32.store8
-  i32.const 35044589
-  i32.const 99
-  i32.store8
-  i32.const 35044590
-  i32.const 67
-  i32.store8
-  i32.const 35044591
   i32.const 1
   i32.store8
+  i32.const 35044588
+  i32.const 0
+  i32.store8
+  i32.const 35044589
+  i32.const 0
+  i32.store8
+  i32.const 35044590
+  i32.const 0
+  i32.store8
+  i32.const 35044591
+  i32.const 0
+  i32.store8
   i32.const 35044592
-  global.get $assembly/bitstream/SpsMetadata.profile
+  i32.const 0
   i32.store8
   i32.const 35044593
-  global.get $assembly/bitstream/SpsMetadata.compat
+  i32.const 0
   i32.store8
   i32.const 35044594
-  global.get $assembly/bitstream/SpsMetadata.level
+  i32.const 0
   i32.store8
   i32.const 35044595
+  i32.const 0
+  i32.store8
+  i32.const 35044596
+  i64.const 0
+  i64.store align=1
+  i32.const 35044604
+  i32.const 0
+  i32.store8
+  i32.const 35044605
+  i32.const 0
+  i32.store8
+  i32.const 35044606
+  i32.const 0
+  i32.store8
+  i32.const 35044607
+  i32.const 0
+  i32.store8
+  i32.const 35044608
+  i32.const 0
+  i32.store8
+  i32.const 35044609
+  i32.const 0
+  i32.store8
+  i32.const 35044610
+  i32.const 0
+  i32.store8
+  i32.const 35044611
+  i32.const 0
+  i32.store8
+  i32.const 35044612
+  i32.const 0
+  i32.store8
+  i32.const 35044613
+  i32.const 1
+  i32.store8
+  i32.const 35044614
+  i32.const 0
+  i32.store8
+  i32.const 35044615
+  i32.const 0
+  i32.store8
+  i32.const 35044616
+  i32.const 0
+  i32.store8
+  i32.const 35044617
+  i32.const 0
+  i32.store8
+  i32.const 35044618
+  i32.const 0
+  i32.store8
+  i32.const 35044619
+  i32.const 0
+  i32.store8
+  i32.const 35044620
+  i32.const 0
+  i32.store8
+  i32.const 35044621
+  i32.const 0
+  i32.store8
+  i32.const 35044622
+  i32.const 0
+  i32.store8
+  i32.const 35044623
+  i32.const 0
+  i32.store8
+  i32.const 35044624
+  i32.const 0
+  i32.store8
+  i32.const 35044625
+  i32.const 0
+  i32.store8
+  i32.const 35044626
+  i32.const 0
+  i32.store8
+  i32.const 35044627
+  i32.const 0
+  i32.store8
+  i32.const 35044628
+  i32.const 0
+  i32.store8
+  i32.const 35044629
+  i32.const 1
+  i32.store8
+  i32.const 35044630
+  i32.const 0
+  i32.store8
+  i32.const 35044631
+  i32.const 0
+  i32.store8
+  i32.const 35044632
+  i32.const 0
+  i32.store8
+  i32.const 35044633
+  i32.const 0
+  i32.store8
+  i32.const 35044634
+  i32.const 0
+  i32.store8
+  i32.const 35044635
+  i32.const 0
+  i32.store8
+  i32.const 35044636
+  i32.const 0
+  i32.store8
+  i32.const 35044637
+  i32.const 0
+  i32.store8
+  i32.const 35044638
+  i32.const 0
+  i32.store8
+  i32.const 35044639
+  i32.const 0
+  i32.store8
+  i32.const 35044640
+  i32.const 0
+  i32.store8
+  i32.const 35044641
+  i32.const 0
+  i32.store8
+  i32.const 35044642
+  i32.const 0
+  i32.store8
+  i32.const 35044643
+  i32.const 0
+  i32.store8
+  i32.const 35044644
+  i32.const 64
+  i32.store8
+  i32.const 35044645
+  i32.const 0
+  i32.store8
+  i32.const 35044646
+  i32.const 0
+  i32.store8
+  i32.const 35044647
+  i32.const 0
+  i32.store8
+  i32.const 35044648
+  global.get $assembly/bitstream/SpsMetadata.width
+  i32.const 16
+  i32.shl
+  local.tee $0
+  i32.const 24
+  i32.shr_u
+  i32.store8
+  i32.const 35044649
+  local.get $0
+  i32.const 16
+  i32.shr_u
+  i32.store8
+  i32.const 35044650
+  local.get $0
+  i32.const 8
+  i32.shr_u
+  i32.store8
+  i32.const 35044651
+  local.get $0
+  i32.store8
+  i32.const 35044652
+  global.get $assembly/bitstream/SpsMetadata.height
+  i32.const 16
+  i32.shl
+  local.tee $0
+  i32.const 24
+  i32.shr_u
+  i32.store8
+  i32.const 35044653
+  local.get $0
+  i32.const 16
+  i32.shr_u
+  i32.store8
+  i32.const 35044654
+  local.get $0
+  i32.const 8
+  i32.shr_u
+  i32.store8
+  i32.const 35044655
+  local.get $0
+  i32.store8
+  i32.const 35044564
+  i32.const 0
+  i32.store8
+  i32.const 35044565
+  i32.const 0
+  i32.store8
+  i32.const 35044566
+  i32.const 0
+  i32.store8
+  i32.const 35044567
+  i32.const 92
+  i32.store8
+  i32.const 35044656
+  i32.const 0
+  i32.store8
+  i32.const 35044657
+  i32.const 0
+  i32.store8
+  i32.const 35044658
+  i32.const 0
+  i32.store8
+  i32.const 35044659
+  i32.const 0
+  i32.store8
+  i32.const 35044660
+  i32.const 109
+  i32.store8
+  i32.const 35044661
+  i32.const 100
+  i32.store8
+  i32.const 35044662
+  i32.const 105
+  i32.store8
+  i32.const 35044663
+  i32.const 97
+  i32.store8
+  i32.const 35044664
+  i32.const 0
+  i32.store8
+  i32.const 35044665
+  i32.const 0
+  i32.store8
+  i32.const 35044666
+  i32.const 0
+  i32.store8
+  i32.const 35044667
+  i32.const 0
+  i32.store8
+  i32.const 35044668
+  i32.const 109
+  i32.store8
+  i32.const 35044669
+  i32.const 100
+  i32.store8
+  i32.const 35044670
+  i32.const 104
+  i32.store8
+  i32.const 35044671
+  i32.const 100
+  i32.store8
+  i32.const 35044672
+  i32.const 0
+  i32.store8
+  i32.const 35044673
+  i32.const 0
+  i32.store8
+  i32.const 35044674
+  i32.const 0
+  i32.store8
+  i32.const 35044675
+  i32.const 0
+  i32.store8
+  i32.const 35044676
+  i32.const 0
+  i32.store8
+  i32.const 35044677
+  i32.const 0
+  i32.store8
+  i32.const 35044678
+  i32.const 0
+  i32.store8
+  i32.const 35044679
+  i32.const 0
+  i32.store8
+  i32.const 35044680
+  i32.const 0
+  i32.store8
+  i32.const 35044681
+  i32.const 0
+  i32.store8
+  i32.const 35044682
+  i32.const 0
+  i32.store8
+  i32.const 35044683
+  i32.const 0
+  i32.store8
+  i32.const 35044684
+  i32.const 0
+  i32.store8
+  i32.const 35044685
+  i32.const 1
+  i32.store8
+  i32.const 35044686
+  i32.const 95
+  i32.store8
+  i32.const 35044687
+  i32.const 144
+  i32.store8
+  i32.const 35044688
+  i32.const 0
+  i32.store8
+  i32.const 35044689
+  i32.const 0
+  i32.store8
+  i32.const 35044690
+  i32.const 0
+  i32.store8
+  i32.const 35044691
+  i32.const 0
+  i32.store8
+  i32.const 35044692
+  i32.const 85
+  i32.store8
+  i32.const 35044693
+  i32.const 196
+  i32.store8
+  i32.const 35044694
+  i32.const 0
+  i32.store8
+  i32.const 35044695
+  i32.const 0
+  i32.store8
+  i32.const 35044664
+  i32.const 0
+  i32.store8
+  i32.const 35044665
+  i32.const 0
+  i32.store8
+  i32.const 35044666
+  i32.const 0
+  i32.store8
+  i32.const 35044667
+  i32.const 32
+  i32.store8
+  i32.const 35044696
+  i32.const 0
+  i32.store8
+  i32.const 35044697
+  i32.const 0
+  i32.store8
+  i32.const 35044698
+  i32.const 0
+  i32.store8
+  i32.const 35044699
+  i32.const 0
+  i32.store8
+  i32.const 35044700
+  i32.const 104
+  i32.store8
+  i32.const 35044701
+  i32.const 100
+  i32.store8
+  i32.const 35044702
+  i32.const 108
+  i32.store8
+  i32.const 35044703
+  i32.const 114
+  i32.store8
+  i32.const 35044704
+  i32.const 0
+  i32.store8
+  i32.const 35044705
+  i32.const 0
+  i32.store8
+  i32.const 35044706
+  i32.const 0
+  i32.store8
+  i32.const 35044707
+  i32.const 0
+  i32.store8
+  i32.const 35044708
+  i32.const 0
+  i32.store8
+  i32.const 35044709
+  i32.const 0
+  i32.store8
+  i32.const 35044710
+  i32.const 0
+  i32.store8
+  i32.const 35044711
+  i32.const 0
+  i32.store8
+  i32.const 35044712
+  i32.const 118
+  i32.store8
+  i32.const 35044713
+  i32.const 105
+  i32.store8
+  i32.const 35044714
+  i32.const 100
+  i32.store8
+  i32.const 35044715
+  i32.const 101
+  i32.store8
+  i32.const 35044716
+  i32.const 0
+  i32.const 12
+  memory.fill
+  i32.const 35044728
+  i32.const 0
+  i32.store8
+  i32.const 35044696
+  i32.const 0
+  i32.store8
+  i32.const 35044697
+  i32.const 0
+  i32.store8
+  i32.const 35044698
+  i32.const 0
+  i32.store8
+  i32.const 35044699
+  i32.const 33
+  i32.store8
+  i32.const 35044729
+  i32.const 0
+  i32.store8
+  i32.const 35044730
+  i32.const 0
+  i32.store8
+  i32.const 35044731
+  i32.const 0
+  i32.store8
+  i32.const 35044732
+  i32.const 0
+  i32.store8
+  i32.const 35044733
+  i32.const 109
+  i32.store8
+  i32.const 35044734
+  i32.const 105
+  i32.store8
+  i32.const 35044735
+  i32.const 110
+  i32.store8
+  i32.const 35044736
+  i32.const 102
+  i32.store8
+  i32.const 35044737
+  i32.const 0
+  i32.store8
+  i32.const 35044738
+  i32.const 0
+  i32.store8
+  i32.const 35044739
+  i32.const 0
+  i32.store8
+  i32.const 35044740
+  i32.const 0
+  i32.store8
+  i32.const 35044741
+  i32.const 118
+  i32.store8
+  i32.const 35044742
+  i32.const 109
+  i32.store8
+  i32.const 35044743
+  i32.const 104
+  i32.store8
+  i32.const 35044744
+  i32.const 100
+  i32.store8
+  i32.const 35044745
+  i32.const 0
+  i32.store8
+  i32.const 35044746
+  i32.const 0
+  i32.store8
+  i32.const 35044747
+  i32.const 0
+  i32.store8
+  i32.const 35044748
+  i32.const 1
+  i32.store8
+  i32.const 35044749
+  i64.const 0
+  i64.store align=1
+  i32.const 35044737
+  i32.const 0
+  i32.store8
+  i32.const 35044738
+  i32.const 0
+  i32.store8
+  i32.const 35044739
+  i32.const 0
+  i32.store8
+  i32.const 35044740
+  i32.const 20
+  i32.store8
+  i32.const 35044757
+  i32.const 0
+  i32.store8
+  i32.const 35044758
+  i32.const 0
+  i32.store8
+  i32.const 35044759
+  i32.const 0
+  i32.store8
+  i32.const 35044760
+  i32.const 0
+  i32.store8
+  i32.const 35044761
+  i32.const 100
+  i32.store8
+  i32.const 35044762
+  i32.const 105
+  i32.store8
+  i32.const 35044763
+  i32.const 110
+  i32.store8
+  i32.const 35044764
+  i32.const 102
+  i32.store8
+  i32.const 35044765
+  i32.const 0
+  i32.store8
+  i32.const 35044766
+  i32.const 0
+  i32.store8
+  i32.const 35044767
+  i32.const 0
+  i32.store8
+  i32.const 35044768
+  i32.const 0
+  i32.store8
+  i32.const 35044769
+  i32.const 100
+  i32.store8
+  i32.const 35044770
+  i32.const 114
+  i32.store8
+  i32.const 35044771
+  i32.const 101
+  i32.store8
+  i32.const 35044772
+  i32.const 102
+  i32.store8
+  i32.const 35044773
+  i32.const 0
+  i32.store8
+  i32.const 35044774
+  i32.const 0
+  i32.store8
+  i32.const 35044775
+  i32.const 0
+  i32.store8
+  i32.const 35044776
+  i32.const 0
+  i32.store8
+  i32.const 35044777
+  i32.const 0
+  i32.store8
+  i32.const 35044778
+  i32.const 0
+  i32.store8
+  i32.const 35044779
+  i32.const 0
+  i32.store8
+  i32.const 35044780
+  i32.const 1
+  i32.store8
+  i32.const 35044781
+  i32.const 0
+  i32.store8
+  i32.const 35044782
+  i32.const 0
+  i32.store8
+  i32.const 35044783
+  i32.const 0
+  i32.store8
+  i32.const 35044784
+  i32.const 0
+  i32.store8
+  i32.const 35044785
+  i32.const 117
+  i32.store8
+  i32.const 35044786
+  i32.const 114
+  i32.store8
+  i32.const 35044787
+  i32.const 108
+  i32.store8
+  i32.const 35044788
+  i32.const 32
+  i32.store8
+  i32.const 35044789
+  i32.const 0
+  i32.store8
+  i32.const 35044790
+  i32.const 0
+  i32.store8
+  i32.const 35044791
+  i32.const 0
+  i32.store8
+  i32.const 35044792
+  i32.const 1
+  i32.store8
+  i32.const 35044781
+  i32.const 0
+  i32.store8
+  i32.const 35044782
+  i32.const 0
+  i32.store8
+  i32.const 35044783
+  i32.const 0
+  i32.store8
+  i32.const 35044784
+  i32.const 12
+  i32.store8
+  i32.const 35044765
+  i32.const 0
+  i32.store8
+  i32.const 35044766
+  i32.const 0
+  i32.store8
+  i32.const 35044767
+  i32.const 0
+  i32.store8
+  i32.const 35044768
+  i32.const 28
+  i32.store8
+  i32.const 35044757
+  i32.const 0
+  i32.store8
+  i32.const 35044758
+  i32.const 0
+  i32.store8
+  i32.const 35044759
+  i32.const 0
+  i32.store8
+  i32.const 35044760
+  i32.const 36
+  i32.store8
+  i32.const 35044793
+  i32.const 0
+  i32.store8
+  i32.const 35044794
+  i32.const 0
+  i32.store8
+  i32.const 35044795
+  i32.const 0
+  i32.store8
+  i32.const 35044796
+  i32.const 0
+  i32.store8
+  i32.const 35044797
+  i32.const 115
+  i32.store8
+  i32.const 35044798
+  i32.const 116
+  i32.store8
+  i32.const 35044799
+  i32.const 98
+  i32.store8
+  i32.const 35044800
+  i32.const 108
+  i32.store8
+  i32.const 35044801
+  i32.const 0
+  i32.store8
+  i32.const 35044802
+  i32.const 0
+  i32.store8
+  i32.const 35044803
+  i32.const 0
+  i32.store8
+  i32.const 35044804
+  i32.const 0
+  i32.store8
+  i32.const 35044805
+  i32.const 115
+  i32.store8
+  i32.const 35044806
+  i32.const 116
+  i32.store8
+  i32.const 35044807
+  i32.const 115
+  i32.store8
+  i32.const 35044808
+  i32.const 100
+  i32.store8
+  i32.const 35044809
+  i32.const 0
+  i32.store8
+  i32.const 35044810
+  i32.const 0
+  i32.store8
+  i32.const 35044811
+  i32.const 0
+  i32.store8
+  i32.const 35044812
+  i32.const 0
+  i32.store8
+  i32.const 35044813
+  i32.const 0
+  i32.store8
+  i32.const 35044814
+  i32.const 0
+  i32.store8
+  i32.const 35044815
+  i32.const 0
+  i32.store8
+  i32.const 35044816
+  i32.const 1
+  i32.store8
+  i32.const 35044817
+  i32.const 0
+  i32.store8
+  i32.const 35044818
+  i32.const 0
+  i32.store8
+  i32.const 35044819
+  i32.const 0
+  i32.store8
+  i32.const 35044820
+  i32.const 0
+  i32.store8
+  i32.const 35044821
+  i32.const 97
+  i32.store8
+  i32.const 35044822
+  i32.const 118
+  i32.store8
+  i32.const 35044823
+  i32.const 99
+  i32.store8
+  i32.const 35044824
+  i32.const 49
+  i32.store8
+  i32.const 35044825
+  i32.const 0
+  i32.const 6
+  memory.fill
+  i32.const 35044831
+  i32.const 0
+  i32.store8
+  i32.const 35044832
+  i32.const 1
+  i32.store8
+  i32.const 35044833
+  v128.const i32x4 0x00000000 0x00000000 0x00000000 0x00000000
+  v128.store align=1
+  i32.const 35044849
+  global.get $assembly/bitstream/SpsMetadata.width
+  local.tee $0
+  i32.const 8
+  i32.shr_u
+  i32.store8
+  i32.const 35044850
+  local.get $0
+  i32.store8
+  i32.const 35044851
+  global.get $assembly/bitstream/SpsMetadata.height
+  local.tee $0
+  i32.const 8
+  i32.shr_u
+  i32.store8
+  i32.const 35044852
+  local.get $0
+  i32.store8
+  i32.const 35044853
+  i32.const 0
+  i32.store8
+  i32.const 35044854
+  i32.const 72
+  i32.store8
+  i32.const 35044855
+  i32.const 0
+  i32.store8
+  i32.const 35044856
+  i32.const 0
+  i32.store8
+  i32.const 35044857
+  i32.const 0
+  i32.store8
+  i32.const 35044858
+  i32.const 72
+  i32.store8
+  i32.const 35044859
+  i32.const 0
+  i32.store8
+  i32.const 35044860
+  i32.const 0
+  i32.store8
+  i32.const 35044861
+  i32.const 0
+  i32.store8
+  i32.const 35044862
+  i32.const 0
+  i32.store8
+  i32.const 35044863
+  i32.const 0
+  i32.store8
+  i32.const 35044864
+  i32.const 0
+  i32.store8
+  i32.const 35044865
+  i32.const 0
+  i32.store8
+  i32.const 35044866
+  i32.const 1
+  i32.store8
+  i32.const 35044867
+  i32.const 0
+  i32.const 32
+  memory.fill
+  i32.const 35044899
+  i32.const 0
+  i32.store8
+  i32.const 35044900
+  i32.const 24
+  i32.store8
+  i32.const 35044901
+  i32.const 255
+  i32.store8
+  i32.const 35044902
+  i32.const 255
+  i32.store8
+  i32.const 35044903
+  i32.const 0
+  i32.store8
+  i32.const 35044904
+  i32.const 0
+  i32.store8
+  i32.const 35044905
+  i32.const 0
+  i32.store8
+  i32.const 35044906
+  i32.const 0
+  i32.store8
+  i32.const 35044907
+  i32.const 97
+  i32.store8
+  i32.const 35044908
+  i32.const 118
+  i32.store8
+  i32.const 35044909
+  i32.const 99
+  i32.store8
+  i32.const 35044910
+  i32.const 67
+  i32.store8
+  i32.const 35044911
+  i32.const 1
+  i32.store8
+  i32.const 35044912
+  global.get $assembly/bitstream/SpsMetadata.profile
+  i32.store8
+  i32.const 35044913
+  global.get $assembly/bitstream/SpsMetadata.compat
+  i32.store8
+  i32.const 35044914
+  global.get $assembly/bitstream/SpsMetadata.level
+  i32.store8
+  i32.const 35044915
   i32.const 255
   i32.store8
   global.get $assembly/ts_demux/DemuxState.spsLen
   i32.const 0
   i32.gt_s
   if (result i32)
-   i32.const 35044596
+   i32.const 35044916
    i32.const 225
    i32.store8
-   i32.const 35044597
+   i32.const 35044917
    global.get $assembly/ts_demux/DemuxState.spsLen
    local.tee $0
    i32.const 8
    i32.shr_u
    i32.store8
-   i32.const 35044598
+   i32.const 35044918
    local.get $0
    i32.store8
    global.get $assembly/ts_demux/DemuxState.spsLen
@@ -6028,7 +6473,7 @@
    if (result i32)
     i32.const 503
    else
-    i32.const 35044599
+    i32.const 35044919
     i32.const 21270528
     local.get $0
     memory.copy
@@ -6037,19 +6482,19 @@
     i32.add
    end
   else
-   i32.const 35044596
+   i32.const 35044916
    i32.const 224
    i32.store8
    i32.const 501
   end
   local.set $0
-  i32.const 35044583
+  i32.const 35044903
   global.get $assembly/ts_demux/DemuxState.ppsLen
   i32.const 0
   i32.gt_s
   if (result i32)
    local.get $0
-   i32.const 35044096
+   i32.const 35044416
    i32.add
    i32.const 1
    i32.store8
@@ -6057,7 +6502,7 @@
    i32.const 1
    i32.add
    local.tee $0
-   i32.const 35044096
+   i32.const 35044416
    i32.add
    local.tee $1
    global.get $assembly/ts_demux/DemuxState.ppsLen
@@ -6080,7 +6525,7 @@
     br_if $assembly/arena/wCopy|inlined.1
     drop
     local.get $0
-    i32.const 35044096
+    i32.const 35044416
     i32.add
     i32.const 21270784
     local.get $1
@@ -6091,7 +6536,7 @@
    end
   else
    local.get $0
-   i32.const 35044096
+   i32.const 35044416
    i32.add
    i32.const 0
    i32.store8
@@ -6106,20 +6551,20 @@
   i32.const 24
   i32.shr_u
   i32.store8
-  i32.const 35044584
+  i32.const 35044904
   local.get $1
   i32.const 16
   i32.shr_u
   i32.store8
-  i32.const 35044585
+  i32.const 35044905
   local.get $1
   i32.const 8
   i32.shr_u
   i32.store8
-  i32.const 35044586
+  i32.const 35044906
   local.get $1
   i32.store8
-  i32.const 35044497
+  i32.const 35044817
   local.get $0
   i32.const 401
   i32.sub
@@ -6127,20 +6572,20 @@
   i32.const 24
   i32.shr_u
   i32.store8
-  i32.const 35044498
+  i32.const 35044818
   local.get $1
   i32.const 16
   i32.shr_u
   i32.store8
-  i32.const 35044499
+  i32.const 35044819
   local.get $1
   i32.const 8
   i32.shr_u
   i32.store8
-  i32.const 35044500
+  i32.const 35044820
   local.get $1
   i32.store8
-  i32.const 35044481
+  i32.const 35044801
   local.get $0
   i32.const 385
   i32.sub
@@ -6148,21 +6593,21 @@
   i32.const 24
   i32.shr_u
   i32.store8
-  i32.const 35044482
+  i32.const 35044802
   local.get $1
   i32.const 16
   i32.shr_u
   i32.store8
-  i32.const 35044483
+  i32.const 35044803
   local.get $1
   i32.const 8
   i32.shr_u
   i32.store8
-  i32.const 35044484
+  i32.const 35044804
   local.get $1
   i32.store8
   local.get $0
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $1
   i32.const 0
@@ -6180,7 +6625,7 @@
   i32.const 4
   i32.add
   local.tee $2
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $3
   i32.const 115
@@ -6198,7 +6643,7 @@
   i32.const 4
   i32.add
   local.tee $2
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $3
   i32.const 0
@@ -6216,7 +6661,7 @@
   i32.const 4
   i32.add
   local.tee $2
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $3
   i32.const 0
@@ -6255,7 +6700,7 @@
   local.get $0
   i32.store8 offset=3
   local.get $2
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $0
   i32.const 0
@@ -6273,7 +6718,7 @@
   i32.const 4
   i32.add
   local.tee $1
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $3
   i32.const 115
@@ -6291,7 +6736,7 @@
   i32.const 4
   i32.add
   local.tee $1
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $3
   i32.const 0
@@ -6309,7 +6754,7 @@
   i32.const 4
   i32.add
   local.tee $1
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $3
   i32.const 0
@@ -6348,7 +6793,7 @@
   local.get $2
   i32.store8 offset=3
   local.get $1
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $0
   i32.const 0
@@ -6366,7 +6811,7 @@
   i32.const 4
   i32.add
   local.tee $2
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $3
   i32.const 115
@@ -6384,7 +6829,7 @@
   i32.const 4
   i32.add
   local.tee $2
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $3
   i32.const 0
@@ -6402,7 +6847,7 @@
   i32.const 4
   i32.add
   local.tee $2
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $3
   i32.const 0
@@ -6420,7 +6865,7 @@
   i32.const 4
   i32.add
   local.tee $2
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $3
   i32.const 0
@@ -6459,7 +6904,7 @@
   local.get $1
   i32.store8 offset=3
   local.get $2
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $0
   i32.const 0
@@ -6477,7 +6922,7 @@
   i32.const 4
   i32.add
   local.tee $1
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $3
   i32.const 115
@@ -6495,7 +6940,7 @@
   i32.const 4
   i32.add
   local.tee $1
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $3
   i32.const 0
@@ -6513,7 +6958,7 @@
   i32.const 4
   i32.add
   local.tee $1
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $3
   i32.const 0
@@ -6551,7 +6996,7 @@
   local.get $0
   local.get $2
   i32.store8 offset=3
-  i32.const 35044473
+  i32.const 35044793
   local.get $1
   i32.const 377
   i32.sub
@@ -6559,20 +7004,20 @@
   i32.const 24
   i32.shr_u
   i32.store8
-  i32.const 35044474
+  i32.const 35044794
   local.get $0
   i32.const 16
   i32.shr_u
   i32.store8
-  i32.const 35044475
+  i32.const 35044795
   local.get $0
   i32.const 8
   i32.shr_u
   i32.store8
-  i32.const 35044476
+  i32.const 35044796
   local.get $0
   i32.store8
-  i32.const 35044409
+  i32.const 35044729
   local.get $1
   i32.const 313
   i32.sub
@@ -6580,20 +7025,20 @@
   i32.const 24
   i32.shr_u
   i32.store8
-  i32.const 35044410
+  i32.const 35044730
   local.get $0
   i32.const 16
   i32.shr_u
   i32.store8
-  i32.const 35044411
+  i32.const 35044731
   local.get $0
   i32.const 8
   i32.shr_u
   i32.store8
-  i32.const 35044412
+  i32.const 35044732
   local.get $0
   i32.store8
-  i32.const 35044336
+  i32.const 35044656
   local.get $1
   i32.const 240
   i32.sub
@@ -6601,20 +7046,20 @@
   i32.const 24
   i32.shr_u
   i32.store8
-  i32.const 35044337
+  i32.const 35044657
   local.get $0
   i32.const 16
   i32.shr_u
   i32.store8
-  i32.const 35044338
+  i32.const 35044658
   local.get $0
   i32.const 8
   i32.shr_u
   i32.store8
-  i32.const 35044339
+  i32.const 35044659
   local.get $0
   i32.store8
-  i32.const 35044236
+  i32.const 35044556
   local.get $1
   i32.const 140
   i32.sub
@@ -6622,17 +7067,17 @@
   i32.const 24
   i32.shr_u
   i32.store8
-  i32.const 35044237
+  i32.const 35044557
   local.get $0
   i32.const 16
   i32.shr_u
   i32.store8
-  i32.const 35044238
+  i32.const 35044558
   local.get $0
   i32.const 8
   i32.shr_u
   i32.store8
-  i32.const 35044239
+  i32.const 35044559
   local.get $0
   i32.store8
   local.get $1
@@ -6655,7 +7100,7 @@
   (local $15 i32)
   (local $16 i32)
   local.get $0
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $1
   i32.const 0
@@ -6673,7 +7118,7 @@
   i32.const 4
   i32.add
   local.tee $2
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $3
   i32.const 116
@@ -6691,7 +7136,7 @@
   i32.const 4
   i32.add
   local.tee $2
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $3
   i32.const 0
@@ -6709,7 +7154,7 @@
   i32.const 4
   i32.add
   local.tee $4
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $5
   i32.const 116
@@ -6727,7 +7172,7 @@
   i32.const 4
   i32.add
   local.tee $4
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $5
   i32.const 0
@@ -6745,7 +7190,7 @@
   i32.const 4
   i32.add
   local.tee $4
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $5
   i32.const 0
@@ -6763,7 +7208,7 @@
   i32.const 4
   i32.add
   local.tee $4
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $5
   i32.const 0
@@ -6781,7 +7226,7 @@
   i32.const 4
   i32.add
   local.tee $4
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $5
   i32.const 0
@@ -6799,7 +7244,7 @@
   i32.const 4
   i32.add
   local.tee $4
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $5
   i32.const 0
@@ -6817,7 +7262,7 @@
   i32.const 4
   i32.add
   local.tee $4
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $5
   i32.const 0
@@ -6835,7 +7280,7 @@
   i32.const 4
   i32.add
   local.tee $4
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   i64.const 0
   i64.store align=1
@@ -6843,7 +7288,7 @@
   i32.const 8
   i32.add
   local.tee $4
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $5
   i32.const 0
@@ -6855,7 +7300,7 @@
   i32.const 2
   i32.add
   local.tee $4
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $5
   i32.const 0
@@ -6867,7 +7312,7 @@
   i32.const 2
   i32.add
   local.tee $4
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $5
   i32.const 1
@@ -6879,7 +7324,7 @@
   i32.const 2
   i32.add
   local.tee $4
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $5
   i32.const 0
@@ -6891,79 +7336,7 @@
   i32.const 2
   i32.add
   local.tee $4
-  i32.const 35044096
-  i32.add
-  local.tee $5
-  i32.const 0
-  i32.store8
-  local.get $5
-  i32.const 1
-  i32.store8 offset=1
-  local.get $5
-  i32.const 0
-  i32.store8 offset=2
-  local.get $5
-  i32.const 0
-  i32.store8 offset=3
-  local.get $4
-  i32.const 4
-  i32.add
-  local.tee $4
-  i32.const 35044096
-  i32.add
-  local.tee $5
-  i32.const 0
-  i32.store8
-  local.get $5
-  i32.const 0
-  i32.store8 offset=1
-  local.get $5
-  i32.const 0
-  i32.store8 offset=2
-  local.get $5
-  i32.const 0
-  i32.store8 offset=3
-  local.get $4
-  i32.const 4
-  i32.add
-  local.tee $4
-  i32.const 35044096
-  i32.add
-  local.tee $5
-  i32.const 0
-  i32.store8
-  local.get $5
-  i32.const 0
-  i32.store8 offset=1
-  local.get $5
-  i32.const 0
-  i32.store8 offset=2
-  local.get $5
-  i32.const 0
-  i32.store8 offset=3
-  local.get $4
-  i32.const 4
-  i32.add
-  local.tee $4
-  i32.const 35044096
-  i32.add
-  local.tee $5
-  i32.const 0
-  i32.store8
-  local.get $5
-  i32.const 0
-  i32.store8 offset=1
-  local.get $5
-  i32.const 0
-  i32.store8 offset=2
-  local.get $5
-  i32.const 0
-  i32.store8 offset=3
-  local.get $4
-  i32.const 4
-  i32.add
-  local.tee $4
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $5
   i32.const 0
@@ -6981,7 +7354,7 @@
   i32.const 4
   i32.add
   local.tee $4
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $5
   i32.const 0
@@ -6999,7 +7372,7 @@
   i32.const 4
   i32.add
   local.tee $4
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $5
   i32.const 0
@@ -7017,7 +7390,7 @@
   i32.const 4
   i32.add
   local.tee $4
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $5
   i32.const 0
@@ -7035,7 +7408,79 @@
   i32.const 4
   i32.add
   local.tee $4
-  i32.const 35044096
+  i32.const 35044416
+  i32.add
+  local.tee $5
+  i32.const 0
+  i32.store8
+  local.get $5
+  i32.const 1
+  i32.store8 offset=1
+  local.get $5
+  i32.const 0
+  i32.store8 offset=2
+  local.get $5
+  i32.const 0
+  i32.store8 offset=3
+  local.get $4
+  i32.const 4
+  i32.add
+  local.tee $4
+  i32.const 35044416
+  i32.add
+  local.tee $5
+  i32.const 0
+  i32.store8
+  local.get $5
+  i32.const 0
+  i32.store8 offset=1
+  local.get $5
+  i32.const 0
+  i32.store8 offset=2
+  local.get $5
+  i32.const 0
+  i32.store8 offset=3
+  local.get $4
+  i32.const 4
+  i32.add
+  local.tee $4
+  i32.const 35044416
+  i32.add
+  local.tee $5
+  i32.const 0
+  i32.store8
+  local.get $5
+  i32.const 0
+  i32.store8 offset=1
+  local.get $5
+  i32.const 0
+  i32.store8 offset=2
+  local.get $5
+  i32.const 0
+  i32.store8 offset=3
+  local.get $4
+  i32.const 4
+  i32.add
+  local.tee $4
+  i32.const 35044416
+  i32.add
+  local.tee $5
+  i32.const 0
+  i32.store8
+  local.get $5
+  i32.const 0
+  i32.store8 offset=1
+  local.get $5
+  i32.const 0
+  i32.store8 offset=2
+  local.get $5
+  i32.const 0
+  i32.store8 offset=3
+  local.get $4
+  i32.const 4
+  i32.add
+  local.tee $4
+  i32.const 35044416
   i32.add
   local.tee $5
   i32.const 64
@@ -7053,7 +7498,7 @@
   i32.const 4
   i32.add
   local.tee $4
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $5
   i32.const 0
@@ -7071,7 +7516,7 @@
   i32.const 4
   i32.add
   local.tee $4
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $5
   i32.const 0
@@ -7110,7 +7555,7 @@
   local.get $2
   i32.store8 offset=3
   local.get $4
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $2
   i32.const 0
@@ -7128,7 +7573,7 @@
   i32.const 4
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $5
   i32.const 109
@@ -7146,7 +7591,7 @@
   i32.const 4
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $5
   i32.const 0
@@ -7164,7 +7609,7 @@
   i32.const 4
   i32.add
   local.tee $6
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $7
   i32.const 109
@@ -7182,7 +7627,7 @@
   i32.const 4
   i32.add
   local.tee $6
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $7
   i32.const 0
@@ -7200,7 +7645,7 @@
   i32.const 4
   i32.add
   local.tee $6
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $7
   i32.const 0
@@ -7218,7 +7663,7 @@
   i32.const 4
   i32.add
   local.tee $6
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $7
   i32.const 0
@@ -7236,7 +7681,7 @@
   i32.const 4
   i32.add
   local.tee $6
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $7
   global.get $assembly/ts_demux/DemuxState.audioSampleRate
@@ -7261,7 +7706,7 @@
   i32.const 4
   i32.add
   local.tee $6
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $7
   i32.const 0
@@ -7279,7 +7724,7 @@
   i32.const 4
   i32.add
   local.tee $6
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $7
   i32.const 85
@@ -7291,7 +7736,7 @@
   i32.const 2
   i32.add
   local.tee $6
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $7
   i32.const 0
@@ -7324,7 +7769,7 @@
   local.get $3
   i32.store8 offset=3
   local.get $6
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $3
   i32.const 0
@@ -7342,7 +7787,7 @@
   i32.const 4
   i32.add
   local.tee $5
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $7
   i32.const 104
@@ -7360,7 +7805,7 @@
   i32.const 4
   i32.add
   local.tee $5
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $7
   i32.const 0
@@ -7378,7 +7823,7 @@
   i32.const 4
   i32.add
   local.tee $5
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $7
   i32.const 0
@@ -7396,7 +7841,7 @@
   i32.const 4
   i32.add
   local.tee $5
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $7
   i32.const 115
@@ -7414,7 +7859,7 @@
   i32.const 4
   i32.add
   local.tee $5
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   i32.const 0
   i32.const 12
@@ -7423,7 +7868,7 @@
   i32.const 12
   i32.add
   local.tee $5
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   i32.const 0
   i32.store8
@@ -7452,7 +7897,7 @@
   local.get $6
   i32.store8 offset=3
   local.get $5
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $6
   i32.const 0
@@ -7470,7 +7915,7 @@
   i32.const 4
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $7
   i32.const 109
@@ -7488,7 +7933,7 @@
   i32.const 4
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $7
   i32.const 0
@@ -7506,7 +7951,7 @@
   i32.const 4
   i32.add
   local.tee $8
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $9
   i32.const 115
@@ -7524,7 +7969,7 @@
   i32.const 4
   i32.add
   local.tee $8
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $9
   i32.const 0
@@ -7542,7 +7987,7 @@
   i32.const 4
   i32.add
   local.tee $8
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $9
   i32.const 0
@@ -7581,7 +8026,7 @@
   local.get $3
   i32.store8 offset=3
   local.get $8
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $3
   i32.const 0
@@ -7599,7 +8044,7 @@
   i32.const 4
   i32.add
   local.tee $7
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $9
   i32.const 100
@@ -7617,7 +8062,7 @@
   i32.const 4
   i32.add
   local.tee $7
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $9
   i32.const 0
@@ -7635,7 +8080,7 @@
   i32.const 4
   i32.add
   local.tee $10
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $11
   i32.const 100
@@ -7653,7 +8098,7 @@
   i32.const 4
   i32.add
   local.tee $10
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $11
   i32.const 0
@@ -7671,7 +8116,7 @@
   i32.const 4
   i32.add
   local.tee $10
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $11
   i32.const 0
@@ -7689,7 +8134,7 @@
   i32.const 4
   i32.add
   local.tee $10
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $11
   i32.const 0
@@ -7707,7 +8152,7 @@
   i32.const 4
   i32.add
   local.tee $12
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $13
   i32.const 117
@@ -7725,7 +8170,7 @@
   i32.const 4
   i32.add
   local.tee $12
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $13
   i32.const 0
@@ -7806,7 +8251,7 @@
   local.get $7
   i32.store8 offset=3
   local.get $12
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $7
   i32.const 0
@@ -7824,7 +8269,7 @@
   i32.const 4
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $8
   i32.const 115
@@ -7842,7 +8287,7 @@
   i32.const 4
   i32.add
   local.tee $8
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $9
   i32.const 0
@@ -7860,7 +8305,7 @@
   i32.const 4
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $10
   i32.const 115
@@ -7878,7 +8323,7 @@
   i32.const 4
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $10
   i32.const 0
@@ -7896,7 +8341,7 @@
   i32.const 4
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $10
   i32.const 0
@@ -7914,7 +8359,7 @@
   i32.const 4
   i32.add
   local.tee $10
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $11
   i32.const 0
@@ -7932,7 +8377,7 @@
   i32.const 4
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $13
   i32.const 109
@@ -7950,7 +8395,7 @@
   i32.const 4
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   i32.const 0
   i32.const 6
@@ -7959,7 +8404,7 @@
   i32.const 6
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $13
   i32.const 0
@@ -7971,7 +8416,7 @@
   i32.const 2
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   i64.const 0
   i64.store align=1
@@ -7979,7 +8424,7 @@
   i32.const 8
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $13
   global.get $assembly/ts_demux/DemuxState.audioChannels
@@ -7994,7 +8439,7 @@
   i32.const 2
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $13
   i32.const 0
@@ -8006,7 +8451,7 @@
   i32.const 2
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   i32.const 0
   i32.store align=1
@@ -8014,7 +8459,7 @@
   i32.const 4
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $13
   i32.const 65535
@@ -8047,7 +8492,7 @@
   i32.const 4
   i32.add
   local.tee $13
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $14
   i32.const 0
@@ -8065,7 +8510,7 @@
   i32.const 4
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $15
   i32.const 101
@@ -8083,7 +8528,7 @@
   i32.const 4
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $15
   i32.const 0
@@ -8101,7 +8546,7 @@
   i32.const 4
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   i32.const 3
   i32.store8
@@ -8109,7 +8554,7 @@
   i32.const 1
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   i32.const 25
   i32.store8
@@ -8117,7 +8562,7 @@
   i32.const 1
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $15
   i32.const 0
@@ -8129,7 +8574,7 @@
   i32.const 2
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   i32.const 0
   i32.store8
@@ -8137,7 +8582,7 @@
   i32.const 1
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   i32.const 4
   i32.store8
@@ -8145,7 +8590,7 @@
   i32.const 1
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   i32.const 17
   i32.store8
@@ -8153,7 +8598,7 @@
   i32.const 1
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   i32.const 64
   i32.store8
@@ -8161,7 +8606,7 @@
   i32.const 1
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   i32.const 21
   i32.store8
@@ -8169,7 +8614,7 @@
   i32.const 1
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $15
   i32.const 0
@@ -8184,7 +8629,7 @@
   i32.const 3
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $15
   i32.const 0
@@ -8202,7 +8647,7 @@
   i32.const 4
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $15
   i32.const 0
@@ -8220,7 +8665,7 @@
   i32.const 4
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   i32.const 5
   i32.store8
@@ -8228,7 +8673,7 @@
   i32.const 1
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   i32.const 2
   i32.store8
@@ -8236,7 +8681,7 @@
   i32.const 1
   i32.add
   local.tee $15
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $3
   global.get $assembly/ts_demux/DemuxState.audioProfile
@@ -8267,7 +8712,7 @@
   i32.const 2
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   i32.const 6
   i32.store8
@@ -8275,7 +8720,7 @@
   i32.const 1
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   i32.const 1
   i32.store8
@@ -8283,7 +8728,7 @@
   i32.const 1
   i32.add
   local.tee $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   i32.const 2
   i32.store8
@@ -8354,7 +8799,7 @@
   local.get $8
   i32.store8 offset=3
   local.get $3
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $8
   i32.const 0
@@ -8372,7 +8817,7 @@
   i32.const 4
   i32.add
   local.tee $9
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $10
   i32.const 115
@@ -8390,7 +8835,7 @@
   i32.const 4
   i32.add
   local.tee $9
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $10
   i32.const 0
@@ -8408,7 +8853,7 @@
   i32.const 4
   i32.add
   local.tee $9
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $10
   i32.const 0
@@ -8447,7 +8892,7 @@
   local.get $3
   i32.store8 offset=3
   local.get $9
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $3
   i32.const 0
@@ -8465,7 +8910,7 @@
   i32.const 4
   i32.add
   local.tee $8
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $10
   i32.const 115
@@ -8483,7 +8928,7 @@
   i32.const 4
   i32.add
   local.tee $8
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $10
   i32.const 0
@@ -8501,7 +8946,7 @@
   i32.const 4
   i32.add
   local.tee $8
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $10
   i32.const 0
@@ -8540,7 +8985,7 @@
   local.get $9
   i32.store8 offset=3
   local.get $8
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $3
   i32.const 0
@@ -8558,7 +9003,7 @@
   i32.const 4
   i32.add
   local.tee $9
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $10
   i32.const 115
@@ -8576,7 +9021,7 @@
   i32.const 4
   i32.add
   local.tee $9
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $10
   i32.const 0
@@ -8594,7 +9039,7 @@
   i32.const 4
   i32.add
   local.tee $9
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $10
   i32.const 0
@@ -8612,7 +9057,7 @@
   i32.const 4
   i32.add
   local.tee $9
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $10
   i32.const 0
@@ -8651,7 +9096,7 @@
   local.get $8
   i32.store8 offset=3
   local.get $9
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $3
   i32.const 0
@@ -8669,7 +9114,7 @@
   i32.const 4
   i32.add
   local.tee $8
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $10
   i32.const 115
@@ -8687,7 +9132,7 @@
   i32.const 4
   i32.add
   local.tee $8
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $10
   i32.const 0
@@ -8705,7 +9150,7 @@
   i32.const 4
   i32.add
   local.tee $8
-  i32.const 35044096
+  i32.const 35044416
   i32.add
   local.tee $10
   i32.const 0

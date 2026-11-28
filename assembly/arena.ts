@@ -24,6 +24,7 @@ export const MAX_VIDEO_SAMPLES: i32 = 2048;
 export const MAX_AUDIO_SAMPLES: i32 = 4096;
 export const MAX_SPECTRUM_BINS: i32 = 64;
 export const MAX_SPS_PPS_BYTES: usize = 256;
+export const VIDEO_HDR_BUF_SIZE: usize = 320;
 
 export const PARAM_IN_SIZE: usize = 1024;          // 1 KiB
 export const PARAM_OUT_SIZE: usize = 1024;         // 1 KiB
@@ -57,6 +58,7 @@ export const DEMUX_STATE_SIZE: usize =
   VIDEO_PES_SIZE +
   AUDIO_PES_SIZE +
   MAX_SPS_PPS_BYTES * 2 +
+  VIDEO_HDR_BUF_SIZE +
   VIDEO_SOA_SIZE +
   AUDIO_SOA_SIZE +
   SPECTRUM_OUT_SIZE;
@@ -94,9 +96,10 @@ export const VIDEO_PES_PTR: usize = TS_INPUT_PTR + TS_INPUT_SIZE;
 export const AUDIO_PES_PTR: usize = VIDEO_PES_PTR + VIDEO_PES_SIZE;
 export const SPS_BUF_PTR: usize = AUDIO_PES_PTR + AUDIO_PES_SIZE;
 export const PPS_BUF_PTR: usize = SPS_BUF_PTR + MAX_SPS_PPS_BYTES;
+export const VIDEO_HDR_BUF_PTR: usize = PPS_BUF_PTR + MAX_SPS_PPS_BYTES;
 
 // Carriles SoA de muestras de video
-export const V_PTS_PTR: usize = PPS_BUF_PTR + MAX_SPS_PPS_BYTES;
+export const V_PTS_PTR: usize = VIDEO_HDR_BUF_PTR + VIDEO_HDR_BUF_SIZE;
 export const V_DTS_PTR: usize = V_PTS_PTR + V_U64_BYTES;
 export const V_OFF_PTR: usize = V_DTS_PTR + V_U64_BYTES;
 export const V_SIZE_PTR: usize = V_OFF_PTR + V_U32_BYTES;

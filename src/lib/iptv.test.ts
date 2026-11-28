@@ -710,3 +710,135 @@ test('MSE gap-jump and buffered-ahead helpers recover from micro-gaps and bounda
   assert.equal(findGapJumpTarget(splitRanges, 80947.48, 2, true, 2000), null);
   assert.equal(findGapJumpTarget(splitRanges, 80940.0, 2, true, 2000), null);
 });
+
+test('WASM Engine reassembles >64 KiB video frames split across multiple PES packets', async () => {
+  const wasmPath = path.resolve(process.cwd(), 'public/wasm/hls-engine.wasm');
+  const wasmBytes = fs.readFileSync(wasmPath);
+  const engine = await HlsWasmEngine.create(wasmBytes);
+
+  const patPayload = new Uint8Array([
+    0x00, 0x00, 0xB0, 0x0D, 0x00, 0x01, 0xC1, 0x00, 0x00,
+    0x00, 0x01, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00,
+  ]);
+  const pmtPayload = new Uint8Array([
+    0x00, 0x02, 0xB0, 0x12, 0x00, 0x01, 0xC1, 0x00, 0x00,
+    0xE1, 0x00, 0xF0, 0x00,
+    0x1B, 0xE1, 0x00, 0xF0, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+  ]);
+
+  const sps = [0x67, 0x42, 0xE0, 0x1E, 0xDA, 0x02, 0x80, 0xBF, 0xE5, 0x84];
+  const pps = [0x68, 0xCE, 0x3C, 0x80];
+  // Large IDR slice split across two PES packets with identical PTS (simulating >64 KiB Wowza/FHD PES split)
+  const idrPart1 = new Uint8Array(240).fill(0xAA);
+  idrPart1[0] = 0x65;
+  const idrPart2 = new Uint8Array(120).fill(0xBB); // raw continuation bytes, NO Annex-B start code!
+
+  const pes1 = new Uint8Array([
+    0x00, 0x00, 0x01, 0xE0,
+    0x00, 0x00,
+    0x80, 0x80, 0x05,
+    0x21, 0x00, 0x05, 0xBF, 0x21, // PTS = 90000
+    0x00, 0x00, 0x00, 0x01, 0x09, 0x10, // AUD
+    0x00, 0x00, 0x00, 0x01, ...sps,
+    0x00, 0x00, 0x00, 0x01, ...pps,
+    0x00, 0x00, 0x00, 0x01, ...idrPart1,
+  ]);
+
+  const pes2 = new Uint8Array([
+    0x00, 0x00, 0x01, 0xE0,
+    0x00, 0x00,
+    0x80, 0x80, 0x05,
+    0x21, 0x00, 0x05, 0xBF, 0x21, // Same PTS = 90000
+    ...idrPart2,
+  ]);
+
+  // Next frame (P-slice) with PTS = 93000
+  const pSlice = [0x41, 0x9A, 0x22, 0x33, 0x44];
+  const pes3 = new Uint8Array([
+    0x00, 0x00, 0x01, 0xE0,
+    0x00, 0x00,
+    0x80, 0x80, 0x05,
+    0x21, 0x00, 0x05, 0xD6, 0x91, // PTS = 93000
+    0x00, 0x00, 0x00, 0x01, 0x09, 0x30, // AUD
+    0x00, 0x00, 0x00, 0x01, ...pSlice,
+  ]);
+
+  function packetizePes(pes: Uint8Array, startCc: number): { pkts: Uint8Array[]; nextCc: number } {
+    const pkts: Uint8Array[] = [];
+    let off = 0;
+    let cc = startCc;
+    let first = true;
+    while (off < pes.length) {
+      const chunk = pes.subarray(off, off + 184);
+      const pkt = new Uint8Array(188);
+      pkt[0] = 0x47;
+      pkt[1] = (first ? 0x40 : 0x00) | 0x01;
+      pkt[2] = 0x00;
+      if (chunk.length < 184) {
+        const padLen = 184 - chunk.length;
+        pkt[3] = 0x30 | (cc & 0x0F); // adaptation + payload
+        pkt[4] = padLen - 1;
+        if (padLen > 1) {
+          pkt[5] = 0x00;
+          pkt.fill(0xFF, 6, 4 + padLen);
+        }
+        pkt.set(chunk, 4 + padLen);
+      } else {
+        pkt[3] = 0x10 | (cc & 0x0F);
+        pkt.set(chunk, 4);
+      }
+      pkts.push(pkt);
+      off += chunk.length;
+      cc = (cc + 1) & 0x0F;
+      first = false;
+    }
+    return { pkts, nextCc: cc };
+  }
+
+  const p1 = packetizePes(pes1, 0);
+  const p2 = packetizePes(pes2, p1.nextCc);
+  const p3 = packetizePes(pes3, p2.nextCc);
+
+  const allPkts = [
+    buildTsPacket(0x0000, true, patPayload, 0),
+    buildTsPacket(0x1000, true, pmtPayload, 0),
+    ...p1.pkts,
+    ...p2.pkts,
+    ...p3.pkts,
+  ];
+  const ts = new Uint8Array(allPkts.length * 188);
+  allPkts.forEach((pkt, i) => ts.set(pkt, i * 188));
+
+  const res = engine.remuxTsSegment(ts);
+  assert.equal(res.hasOutput, true);
+  assert.equal(res.stats.keyframeCount, 1);
+
+  const media = res.mediaSegment!;
+  const dv = new DataView(media.buffer, media.byteOffset, media.byteLength);
+  // Locate trun inside moof -> traf
+  let trunOff = -1;
+  const moofSize = dv.getUint32(0);
+  let p = 8;
+  while (p < moofSize) {
+    const bsz = dv.getUint32(p);
+    const bt = String.fromCharCode(media[p + 4], media[p + 5], media[p + 6], media[p + 7]);
+    if (bt === 'traf') {
+      let q = p + 8;
+      while (q < p + bsz) {
+        const csz = dv.getUint32(q);
+        const ct = String.fromCharCode(media[q + 4], media[q + 5], media[q + 6], media[q + 7]);
+        if (ct === 'trun') trunOff = q;
+        q += csz;
+      }
+    }
+    p += bsz;
+  }
+  assert.ok(trunOff > 0);
+  const sampleCount = dv.getUint32(trunOff + 12);
+  assert.equal(sampleCount, 2, 'Two Access Units (recombined IDR + P) expected');
+  const firstSampleSize = dv.getUint32(trunOff + 20 + 4);
+  const expectedIdrSampleSize = 4 + idrPart1.length + idrPart2.length;
+  assert.equal(firstSampleSize, expectedIdrSampleSize, 'Reassembled IDR sample must retain all continuation bytes');
+});
+
