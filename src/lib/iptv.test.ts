@@ -581,3 +581,132 @@ test('WASM Engine rebuilds initSegment if audio appears in a subsequent TS segme
   const vFragTime = inspectMp4FragmentBaseTimeSec(seg2.mediaSegment!, updatedInfo!.videoTimescale!);
   assert.ok(vFragTime !== null && Math.abs(vFragTime - 1.0) < 0.05);
 });
+
+import {
+  computeBufferedAhead,
+  createLiveTrackCursor,
+  findGapJumpTarget,
+  seedInitialLiveWindow,
+  selectNewLiveSegments,
+} from './hlsTimeline';
+
+test('Live HLS cursor ignores stale CDN edge manifests with skipped earlier segments', () => {
+  const cursor = createLiveTrackCursor();
+  const initialManifest = [
+    { uri: 'https://cdn.example.com/seg-45247.ts', sequence: 45247 },
+    { uri: 'https://cdn.example.com/seg-45248.ts', sequence: 45248 },
+    { uri: 'https://cdn.example.com/seg-45249.ts', sequence: 45249 },
+    { uri: 'https://cdn.example.com/seg-45250.ts', sequence: 45250 },
+  ];
+
+  // Initial playback starts at index 2 (45249, 45250), skipping 45247 & 45248
+  const seeded = seedInitialLiveWindow(initialManifest, 2, cursor);
+  assert.deepEqual(seeded.map((s) => s.sequence), [45249, 45250]);
+
+  // Poll #1 hits a stale CDN edge serving older segments 45246..45249 -> must yield 0 segments!
+  const stalePollOverlap = [
+    { uri: 'https://cdn.example.com/seg-45246.ts', sequence: 45246 },
+    { uri: 'https://cdn.example.com/seg-45247.ts', sequence: 45247 },
+    { uri: 'https://cdn.example.com/seg-45248.ts', sequence: 45248 },
+    { uri: 'https://cdn.example.com/seg-45249.ts', sequence: 45249 },
+  ];
+  assert.deepEqual(selectNewLiveSegments(stalePollOverlap, cursor), []);
+
+  // Poll #2 hits an even older CDN edge with zero URI overlap (45243..45245) -> still rejected!
+  const stalePollNoOverlap = [
+    { uri: 'https://cdn.example.com/seg-45243.ts', sequence: 45243 },
+    { uri: 'https://cdn.example.com/seg-45244.ts', sequence: 45244 },
+    { uri: 'https://cdn.example.com/seg-45245.ts', sequence: 45245 },
+  ];
+  assert.deepEqual(selectNewLiveSegments(stalePollNoOverlap, cursor), []);
+
+  // Poll #3 advances cleanly to 45251 & 45252 -> returns only 45251, 45252
+  const normalPoll = [
+    { uri: 'https://cdn.example.com/seg-45249.ts', sequence: 45249 },
+    { uri: 'https://cdn.example.com/seg-45250.ts', sequence: 45250 },
+    { uri: 'https://cdn.example.com/seg-45251.ts', sequence: 45251 },
+    { uri: 'https://cdn.example.com/seg-45252.ts', sequence: 45252 },
+  ];
+  assert.deepEqual(
+    selectNewLiveSegments(normalPoll, cursor).map((s) => s.sequence),
+    [45251, 45252],
+  );
+});
+
+test('Live HLS cursor advances on servers with fixed MEDIA-SEQUENCE:0 and confirms true encoder resets', () => {
+  const zeroSeqCursor = createLiveTrackCursor();
+  const pollA = [
+    { uri: 'https://cdn.example.com/chunk_100.ts', sequence: 0 },
+    { uri: 'https://cdn.example.com/chunk_101.ts', sequence: 1 },
+    { uri: 'https://cdn.example.com/chunk_102.ts', sequence: 2 },
+  ];
+  assert.deepEqual(
+    seedInitialLiveWindow(pollA, 1, zeroSeqCursor).map((s) => s.uri),
+    ['https://cdn.example.com/chunk_101.ts', 'https://cdn.example.com/chunk_102.ts'],
+  );
+  const pollB = [
+    { uri: 'https://cdn.example.com/chunk_101.ts', sequence: 0 },
+    { uri: 'https://cdn.example.com/chunk_102.ts', sequence: 1 },
+    { uri: 'https://cdn.example.com/chunk_103.ts', sequence: 2 },
+  ];
+  assert.deepEqual(
+    selectNewLiveSegments(pollB, zeroSeqCursor).map((s) => s.uri),
+    ['https://cdn.example.com/chunk_103.ts'],
+  );
+
+  // Encoder restart drops sequence from 5000 to 1 -> requires 2 confirming polls
+  const resetCursor = createLiveTrackCursor();
+  seedInitialLiveWindow(
+    [
+      { uri: 'https://cdn.example.com/s4999.ts', sequence: 4999 },
+      { uri: 'https://cdn.example.com/s5000.ts', sequence: 5000 },
+    ],
+    0,
+    resetCursor,
+  );
+  const resetManifest1 = [
+    { uri: 'https://cdn.example.com/new1.ts', sequence: 1 },
+    { uri: 'https://cdn.example.com/new2.ts', sequence: 2 },
+  ];
+  assert.deepEqual(selectNewLiveSegments(resetManifest1, resetCursor), []);
+  const resetManifest2 = [
+    { uri: 'https://cdn.example.com/new2.ts', sequence: 2 },
+    { uri: 'https://cdn.example.com/new3.ts', sequence: 3 },
+  ];
+  assert.deepEqual(
+    selectNewLiveSegments(resetManifest2, resetCursor).map((s) => s.sequence),
+    [2, 3],
+  );
+});
+
+test('MSE gap-jump and buffered-ahead helpers recover from micro-gaps and boundary stalls', () => {
+  const splitRanges = [
+    { start: 80935.4, end: 80947.466 },
+    { start: 80947.5, end: 80965.433 },
+  ];
+
+  // Sums buffered data ahead across micro-gaps so MSE queue does not flood
+  const ahead = computeBufferedAhead(splitRanges, 80947.48);
+  assert.ok(ahead > 17 && ahead < 18.5);
+
+  // Before first buffered range
+  assert.equal(findGapJumpTarget(splitRanges, 80934.0, 2, false, 0), 80935.45);
+
+  // Inside 34ms MSE micro-gap
+  assert.equal(findGapJumpTarget(splitRanges, 80947.48, 2, false, 100), 80947.55);
+
+  // Approaching gap boundary while waiting (readyState = 2)
+  assert.equal(findGapJumpTarget(splitRanges, 80947.35, 2, false, 300), 80947.55);
+
+  // Stalled inside a contiguous range with buffered media ahead
+  assert.equal(
+    findGapJumpTarget([{ start: 10, end: 25 }], 14.0, 2, false, 1600),
+    14.15,
+  );
+
+  // Healthy playback (readyState = 4, advancing cleanly) must NOT jump
+  assert.equal(findGapJumpTarget(splitRanges, 80940.0, 4, false, 0), null);
+  // Explicitly paused player must NOT jump
+  assert.equal(findGapJumpTarget(splitRanges, 80947.48, 2, true, 2000), null);
+  assert.equal(findGapJumpTarget(splitRanges, 80940.0, 2, true, 2000), null);
+});

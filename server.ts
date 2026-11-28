@@ -53,7 +53,12 @@ app.get('/api/proxy', async (req, res) => {
 
   const controller = new AbortController();
   const connectTimeout = setTimeout(() => controller.abort(), 15000);
-  req.on('close', () => controller.abort());
+  res.on('close', () => {
+    clearTimeout(connectTimeout);
+    if (!res.writableEnded) {
+      controller.abort();
+    }
+  });
 
   try {
     const upstream = await fetch(parsed.toString(), {

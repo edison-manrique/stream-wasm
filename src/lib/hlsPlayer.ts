@@ -13,6 +13,15 @@ import {
   looksLikeMpegTs,
   resolveCmafCodecString,
 } from './mp4Inspect';
+import {
+  type BufferedTimeRange,
+  type LiveTrackCursorState,
+  computeBufferedAhead,
+  createLiveTrackCursor,
+  findGapJumpTarget,
+  seedInitialLiveWindow,
+  selectNewLiveSegments,
+} from './hlsTimeline';
 import type { ChannelMediaType, HlsQualityLevel, PlaybackStatus, PlayerTelemetry } from '../types/iptv';
 
 export interface HlsPlayerCallbacks {
@@ -27,6 +36,8 @@ interface TrackState {
   playlistUrl: string;
   sourceBuffer: SourceBuffer | null;
   appendedSequences: Set<number>;
+  cursor: LiveTrackCursorState;
+  retriedUris: Set<string>;
   pendingSegments: HlsSegment[];
   lastInitUri: string | null;
   lastInitCodecString: string;
@@ -37,6 +48,8 @@ interface TrackState {
   appendedCount: number;
   initialBaseSec: number | null;
   isAppending: boolean;
+  pollInFlight: boolean;
+  consecutiveFailures: number;
   failed: boolean;
   pollTimer: number | null;
   appendChain: Promise<void>;
@@ -54,6 +67,8 @@ function createTrackState(kind: 'video' | 'audio', playlistUrl: string): TrackSt
     playlistUrl,
     sourceBuffer: null,
     appendedSequences: new Set<number>(),
+    cursor: createLiveTrackCursor(),
+    retriedUris: new Set<string>(),
     pendingSegments: [],
     lastInitUri: null,
     lastInitCodecString: '',
@@ -64,6 +79,8 @@ function createTrackState(kind: 'video' | 'audio', playlistUrl: string): TrackSt
     appendedCount: 0,
     initialBaseSec: null,
     isAppending: false,
+    pollInFlight: false,
+    consecutiveFailures: 0,
     failed: false,
     pollTimer: null,
     appendChain: Promise.resolve(),
@@ -228,6 +245,10 @@ export class IntegratedHlsPlayer {
 
   private radioFallbackHandler: (() => void) | null = null;
   private videoErrorHandler: (() => void) | null = null;
+  private stallMonitorHandler: (() => void) | null = null;
+  private lastPlaybackTime = -1;
+  private lastPlaybackProgressAt = 0;
+  private lastStallRecoveryAt = 0;
 
   constructor(video: HTMLVideoElement, callbacks: HlsPlayerCallbacks) {
     this.video = video;
@@ -286,6 +307,9 @@ export class IntegratedHlsPlayer {
     this.lastAudioSampleRate = 48000;
     this.isSingleTrackAudioOnly = false;
     this.lastDiscontinuitySync = null;
+    this.lastPlaybackTime = -1;
+    this.lastPlaybackProgressAt = Date.now();
+    this.lastStallRecoveryAt = 0;
 
     this.abortController = new AbortController();
     const signal = this.abortController.signal;
@@ -493,6 +517,9 @@ export class IntegratedHlsPlayer {
     this.audioTrack = null;
     this.lastDiscontinuitySync = null;
     this.hasSeekedInitial = false;
+    this.lastPlaybackTime = -1;
+    this.lastPlaybackProgressAt = Date.now();
+    this.lastStallRecoveryAt = 0;
     this.pendingResumeTime = !this.isLiveStream && currentTime > 0 ? currentTime : null;
     this.wasmEngine?.reset();
     this.audioWasmEngine?.reset();
@@ -518,8 +545,14 @@ export class IntegratedHlsPlayer {
   jumpToLiveEdge(): void {
     if (this.video.buffered.length > 0) {
       const end = this.video.buffered.end(this.video.buffered.length - 1);
-      this.video.currentTime = Math.max(0, end - 0.5);
+      const target = Math.max(0, end - 0.5);
+      this.video.currentTime = target;
+      this.lastPlaybackTime = target;
+      this.lastPlaybackProgressAt = Date.now();
       this.callbacks.onLiveState(this.isLiveStream, true);
+      if (this.video.paused && this.video.error === null) {
+        void this.video.play().catch(() => {});
+      }
     }
   }
 
@@ -629,10 +662,15 @@ export class IntegratedHlsPlayer {
     }
 
     if (this.isLiveStream) {
-      const windowCount = aTrack ? 3 : 2;
+      const windowCount = videoManifest.targetDuration <= 3 ? 4 : aTrack ? 3 : 2;
       const vStartIdx = Math.max(0, videoManifest.segments.length - windowCount);
-      for (let i = vStartIdx; i < videoManifest.segments.length; i++) {
-        this.enqueueTrackSegmentIfNew(vTrack, videoManifest.segments[i]);
+      const initialVideoSegs = seedInitialLiveWindow(
+        videoManifest.segments,
+        vStartIdx,
+        vTrack.cursor,
+      );
+      for (const seg of initialVideoSegs) {
+        this.enqueueTrackSegmentIfNew(vTrack, seg);
       }
       this.scheduleTrackLivePoll(vTrack, videoManifest.targetDuration, signal, gen);
 
@@ -645,8 +683,13 @@ export class IntegratedHlsPlayer {
         if (aStartIdx < 0) {
           aStartIdx = Math.max(0, audioManifest.segments.length - windowCount);
         }
-        for (let i = aStartIdx; i < audioManifest.segments.length; i++) {
-          this.enqueueTrackSegmentIfNew(aTrack, audioManifest.segments[i]);
+        const initialAudioSegs = seedInitialLiveWindow(
+          audioManifest.segments,
+          aStartIdx,
+          aTrack.cursor,
+        );
+        for (const seg of initialAudioSegs) {
+          this.enqueueTrackSegmentIfNew(aTrack, seg);
         }
         this.scheduleTrackLivePoll(aTrack, audioManifest.targetDuration, signal, gen);
       }
@@ -684,6 +727,7 @@ export class IntegratedHlsPlayer {
       }
     }
 
+    this.attachStallMonitor(signal, gen);
     this.pumpTrackQueue(vTrack, signal, gen);
     if (aTrack) {
       this.pumpTrackQueue(aTrack, signal, gen);
@@ -695,12 +739,12 @@ export class IntegratedHlsPlayer {
         if (this.audioTrack && !this.audioTrack.failed) this.pumpTrackQueue(this.audioTrack, signal, gen);
         this.updateBufferTelemetry();
       }
-    }, 450);
+    }, 300);
   }
 
   private enqueueTrackSegmentIfNew(track: TrackState, seg: HlsSegment): void {
     if (track.appendedSequences.has(seg.sequence)) return;
-    if (track.pendingSegments.some((s) => s.sequence === seg.sequence)) return;
+    if (track.pendingSegments.some((s) => s.sequence === seg.sequence && s.uri === seg.uri)) return;
     track.pendingSegments.push(seg);
   }
 
@@ -710,16 +754,27 @@ export class IntegratedHlsPlayer {
     signal: AbortSignal,
     gen: number,
   ): void {
-    const intervalMs = Math.max(2000, Math.min(6000, (targetDuration * 1000) / 2));
+    const intervalMs = Math.max(1500, Math.min(5000, (targetDuration * 1000) / 2));
     let consecutiveFailures = 0;
     track.pollTimer = window.setInterval(async () => {
-      if (this.isStale(gen, signal) || track.failed) return;
+      if (this.isStale(gen, signal) || track.failed || track.pollInFlight) return;
+      track.pollInFlight = true;
       try {
         const manifest = await this.fetchManifest(track.playlistUrl, signal, gen);
         if (this.isStale(gen, signal) || track.failed) return;
         consecutiveFailures = 0;
-        for (const seg of manifest.segments) {
-          this.enqueueTrackSegmentIfNew(track, seg);
+        const freshSegments = selectNewLiveSegments(manifest.segments, track.cursor);
+        for (const seg of freshSegments) {
+          if (!track.pendingSegments.some((s) => s.uri === seg.uri && s.sequence === seg.sequence)) {
+            track.pendingSegments.push(seg);
+          }
+        }
+        if (manifest.isEndList && track.kind === 'video') {
+          this.isLiveStream = false;
+          if (track.pollTimer !== null) {
+            clearInterval(track.pollTimer);
+            track.pollTimer = null;
+          }
         }
         this.pumpTrackQueue(track, signal, gen);
       } catch (err) {
@@ -735,14 +790,16 @@ export class IntegratedHlsPlayer {
           return;
         }
         if (
-          consecutiveFailures >= 2 &&
+          consecutiveFailures >= 4 &&
           !this.isStale(gen, signal) &&
-          this.video.buffered.length === 0
+          this.getBufferedAhead() === 0
         ) {
           this.clearTimers();
           const msg = err instanceof Error ? err.message : 'Señal interrumpida';
           this.emitStatus('error', msg);
         }
+      } finally {
+        track.pollInFlight = false;
       }
     }, intervalMs);
   }
@@ -805,14 +862,28 @@ export class IntegratedHlsPlayer {
       .then(async () => {
         if (this.isStale(gen, signal) || track.failed || this.video.error !== null) return;
         await this.processAndAppendTrackSegment(track, nextSeg, signal, gen);
+        track.consecutiveFailures = 0;
       })
-      .catch((err) => {
+      .catch(async (err) => {
         if (this.isStale(gen, signal)) return;
+        track.consecutiveFailures++;
         if (track.kind === 'audio') {
-          track.failed = true;
+          if (!track.hasAppended || track.consecutiveFailures >= 3) {
+            track.failed = true;
+          }
           if (!this.hasSeekedInitial && this.videoTrack?.hasAppended) {
             void this.maybeStartInitialPlayback(signal, gen);
           }
+          return;
+        }
+        if (!track.retriedUris.has(nextSeg.uri) && track.consecutiveFailures <= 2) {
+          track.retriedUris.add(nextSeg.uri);
+          track.appendedSequences.delete(nextSeg.sequence);
+          track.pendingSegments.unshift(nextSeg);
+          await new Promise<void>((resolve) => setTimeout(resolve, 250));
+          return;
+        }
+        if (this.isLiveStream && track.hasAppended && track.consecutiveFailures < 4) {
           return;
         }
         this.clearTimers();
@@ -956,7 +1027,7 @@ export class IntegratedHlsPlayer {
     } else if (sb.buffered.length > 0 && segStartSec !== null) {
       const trackBufferedEnd = sb.buffered.end(sb.buffered.length - 1);
       const projectedStart = segStartSec + track.timestampOffset;
-      const isLargeJump = Math.abs(projectedStart - trackBufferedEnd) > 15;
+      const isLargeJump = Math.abs(projectedStart - trackBufferedEnd) > 6;
 
       if (seg.discontinuity || isLargeJump) {
         const prevSync = this.lastDiscontinuitySync;
@@ -1610,46 +1681,74 @@ export class IntegratedHlsPlayer {
     }
   }
 
+  private readTimeRanges(buf: TimeRanges): BufferedTimeRange[] {
+    const out: BufferedTimeRange[] = [];
+    for (let i = 0; i < buf.length; i++) {
+      out.push({ start: buf.start(i), end: buf.end(i) });
+    }
+    return out;
+  }
+
   private getTrackBufferedAhead(track: TrackState): number {
     const sb = track.sourceBuffer;
-    if (!sb) return 0;
-    const buf = sb.buffered;
-    if (buf.length === 0) return 0;
-    const t = this.video.currentTime;
-    for (let i = 0; i < buf.length; i++) {
-      const start = buf.start(i);
-      const end = buf.end(i);
-      if (t >= start - 0.5 && t <= end) {
-        return Math.max(0, end - t);
-      }
-    }
-    return 0;
+    if (!sb || sb.buffered.length === 0) return 0;
+    return computeBufferedAhead(this.readTimeRanges(sb.buffered), this.video.currentTime);
   }
 
   private getBufferedAhead(): number {
     if (this.video.buffered.length === 0) return 0;
-    const t = this.video.currentTime;
-    for (let i = 0; i < this.video.buffered.length; i++) {
-      const start = this.video.buffered.start(i);
-      const end = this.video.buffered.end(i);
-      if (t >= start - 0.5 && t <= end) {
-        return Math.max(0, end - t);
-      }
+    return computeBufferedAhead(this.readTimeRanges(this.video.buffered), this.video.currentTime);
+  }
+
+  private attachStallMonitor(signal: AbortSignal, gen: number): void {
+    if (this.stallMonitorHandler) {
+      this.video.removeEventListener('waiting', this.stallMonitorHandler);
+      this.video.removeEventListener('stalled', this.stallMonitorHandler);
+      this.stallMonitorHandler = null;
     }
-    return 0;
+    const handler = () => {
+      if (this.isStale(gen, signal)) return;
+      this.updateBufferTelemetry();
+    };
+    this.stallMonitorHandler = handler;
+    this.video.addEventListener('waiting', handler);
+    this.video.addEventListener('stalled', handler);
   }
 
   private updateBufferTelemetry(): void {
     if (this.video.error !== null) return;
-    if (this.video.buffered.length > 0) {
-      const start = this.video.buffered.start(0);
-      if (!this.video.paused && this.video.currentTime < start - 0.25) {
-        this.video.currentTime = start + 0.05;
-      }
-      const end = this.video.buffered.end(this.video.buffered.length - 1);
-      const atEdge = end - this.video.currentTime < 12;
-      this.callbacks.onLiveState(this.isLiveStream, atEdge);
+    if (this.video.buffered.length === 0) return;
+
+    const now = Date.now();
+    const cur = this.video.currentTime;
+    if (this.video.paused || this.lastPlaybackTime < 0 || Math.abs(cur - this.lastPlaybackTime) > 0.02) {
+      this.lastPlaybackTime = cur;
+      this.lastPlaybackProgressAt = now;
     }
+
+    const ranges = this.readTimeRanges(this.video.buffered);
+    const stalledMs = this.video.paused ? 0 : Math.max(0, now - this.lastPlaybackProgressAt);
+    const jumpTarget = findGapJumpTarget(
+      ranges,
+      cur,
+      this.video.readyState,
+      this.video.paused,
+      stalledMs,
+    );
+
+    if (jumpTarget !== null && now - this.lastStallRecoveryAt >= 600) {
+      this.lastStallRecoveryAt = now;
+      this.lastPlaybackProgressAt = now;
+      this.lastPlaybackTime = jumpTarget;
+      this.video.currentTime = jumpTarget;
+      if (!this.video.paused && this.video.readyState >= 3) {
+        this.emitStatus('playing');
+      }
+    }
+
+    const end = ranges[ranges.length - 1].end;
+    const atEdge = end - this.video.currentTime < 12;
+    this.callbacks.onLiveState(this.isLiveStream, atEdge);
   }
 
   private async tryPlay(signal: AbortSignal, gen: number): Promise<void> {
@@ -1747,12 +1846,20 @@ export class IntegratedHlsPlayer {
       this.video.removeEventListener('error', this.videoErrorHandler);
       this.videoErrorHandler = null;
     }
+    if (this.stallMonitorHandler) {
+      this.video.removeEventListener('waiting', this.stallMonitorHandler);
+      this.video.removeEventListener('stalled', this.stallMonitorHandler);
+      this.stallMonitorHandler = null;
+    }
     this.clearTimers();
     this.resolveFirstVideoGate();
     this.teardownMseOnly();
     this.videoTrack = null;
     this.audioTrack = null;
     this.lastDiscontinuitySync = null;
+    this.lastPlaybackTime = -1;
+    this.lastPlaybackProgressAt = 0;
+    this.lastStallRecoveryAt = 0;
     this.wasmEngine?.reset();
     this.audioWasmEngine?.reset();
     this.video.removeAttribute('src');

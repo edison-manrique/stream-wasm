@@ -141,6 +141,11 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
       if (status() === 'playing') setStatus('buffering');
     };
     const onPlaying = () => setStatus('playing');
+    const onResumeCheck = () => {
+      if (status() === 'buffering' && videoRef && !videoRef.paused && videoRef.readyState >= 3) {
+        setStatus('playing');
+      }
+    };
     const onVolumeChange = () => {
       if (!videoRef) return;
       setIsMuted(videoRef.muted || videoRef.volume === 0);
@@ -158,6 +163,8 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
     videoRef.addEventListener('pause', onPause);
     videoRef.addEventListener('waiting', onWaiting);
     videoRef.addEventListener('playing', onPlaying);
+    videoRef.addEventListener('canplay', onResumeCheck);
+    videoRef.addEventListener('timeupdate', onResumeCheck);
     videoRef.addEventListener('volumechange', onVolumeChange);
     videoRef.addEventListener('loadedmetadata', onVideoDimensions);
     videoRef.addEventListener('resize', onVideoDimensions);
@@ -275,6 +282,8 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
       videoRef?.removeEventListener('pause', onPause);
       videoRef?.removeEventListener('waiting', onWaiting);
       videoRef?.removeEventListener('playing', onPlaying);
+      videoRef?.removeEventListener('canplay', onResumeCheck);
+      videoRef?.removeEventListener('timeupdate', onResumeCheck);
       videoRef?.removeEventListener('volumechange', onVolumeChange);
       videoRef?.removeEventListener('loadedmetadata', onVideoDimensions);
       videoRef?.removeEventListener('resize', onVideoDimensions);
