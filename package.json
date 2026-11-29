@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "Librería TypeScript y WebAssembly (AssemblyScript zero-alloc) para demultiplexado MPEG-TS/AAC ADTS, remuxado fMP4/MSE y reproducción de streams de video y audio en vivo.",
   "author": "Edison Manrique Chocce <edison.manrique.chocce@gmail.com>",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "main": "./src/index.ts",
   "types": "./src/index.ts",

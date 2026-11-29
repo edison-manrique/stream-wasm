@@ -42,11 +42,15 @@
 *::before,
 *::after {
   box-sizing: border-box;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 html,
 body,
-#root {
+#root,
+:fullscreen,
+::backdrop {
   margin: 0;
   padding: 0;
   width: 100vw;

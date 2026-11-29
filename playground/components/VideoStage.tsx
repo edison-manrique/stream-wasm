@@ -177,6 +177,11 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
       if (document.querySelector('[role="dialog"]')) {
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        window.getSelection()?.removeAllRanges();
+        return;
+      }
       if (e.code === 'Space' || e.key.toLowerCase() === 'k') {
         e.preventDefault();
         togglePlay();
@@ -212,6 +217,7 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
     const onFullscreenChange = () => {
       const fs = Boolean(document.fullscreenElement);
       setLocalFullscreen(fs);
+      window.getSelection()?.removeAllRanges();
       if (fs) {
         bumpControls();
       } else {
@@ -458,8 +464,28 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
       return;
     }
     e.preventDefault();
+    window.getSelection()?.removeAllRanges();
     void toggleFullscreen();
     bumpControls();
+  };
+
+  const handleStageMouseDown = (e: MouseEvent) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('input, textarea, select, [data-testid="no-signal-overlay"]')) {
+      return;
+    }
+    if (e.detail > 1) {
+      e.preventDefault();
+      window.getSelection()?.removeAllRanges();
+    }
+  };
+
+  const handleStageSelectStart = (e: Event) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('input, textarea, select, [data-testid="no-signal-overlay"]')) {
+      return;
+    }
+    e.preventDefault();
   };
 
   return (
@@ -482,6 +508,8 @@ export const VideoStage: Component<VideoStageProps> = (props) => {
             setControlsPinned(false);
           }
         }}
+        onMouseDown={handleStageMouseDown}
+        on:selectstart={handleStageSelectStart}
         onTouchStart={bumpControls}
         onDblClick={handleSurfaceDblClick}
         data-testid="video-shell"
