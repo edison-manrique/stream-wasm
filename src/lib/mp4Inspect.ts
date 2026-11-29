@@ -302,3 +302,45 @@ export function formatStreamCodecLabel(codecInput?: string, fallback = 'H.264 ·
   return combined.length > 0 ? combined.join(' · ') : fallback;
 }
 
+const STRICT_UNSUPPORTED_VIDEO_REGEX = /^(hev1|hvc1|dvh1|dvhe|vp0?8|vp0?9|av01|theo)/i;
+const STRICT_UNSUPPORTED_AUDIO_REGEX = /^(ac-3|ec-3|dts[cehl]?|mlpa|opus|flac)/i;
+
+export function selectSupportedSourceBufferCodec(
+  kind: 'video' | 'audio',
+  codecString: string,
+  isTypeSupported: (mime: string) => boolean,
+): string | null {
+  const trimmed = codecString.trim();
+  if (trimmed && isTypeSupported(trimmed)) {
+    return trimmed;
+  }
+
+  if (trimmed) {
+    const match = trimmed.match(/codecs\s*=\s*"([^"]+)"/i) || trimmed.match(/codecs\s*=\s*([^\s;]+)/i);
+    const rawTokens = (match ? match[1] : trimmed)
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean);
+
+    const hasStrictVideo = rawTokens.some((t) => STRICT_UNSUPPORTED_VIDEO_REGEX.test(t));
+    const hasStrictAudio = rawTokens.some((t) => STRICT_UNSUPPORTED_AUDIO_REGEX.test(t));
+    if (hasStrictVideo || (kind === 'audio' && hasStrictAudio)) {
+      return null;
+    }
+  }
+
+  const fallbacks =
+    kind === 'audio'
+      ? ['audio/mp4; codecs="mp4a.40.2"', 'audio/mp4; codecs="mp4a.40.5"']
+      : [
+          'video/mp4; codecs="avc1.640028,mp4a.40.2"',
+          'video/mp4; codecs="avc1.42E01E,mp4a.40.2"',
+          'video/mp4; codecs="avc1.4d4028"',
+          'video/mp4; codecs="avc1.42E01E"',
+          'video/mp4; codecs="mp4a.40.2"',
+        ];
+
+  return fallbacks.find((c) => isTypeSupported(c)) ?? null;
+}
+
+

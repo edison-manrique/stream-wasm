@@ -390,6 +390,7 @@ import {
   inspectMp4Init,
   looksLikeMpegTs,
   resolveCmafCodecString,
+  selectSupportedSourceBufferCodec,
 } from './mp4Inspect';
 
 test('MP4 init inspector detects video-only vs muxed tracks and narrows CMAF codec strings', async () => {
@@ -1423,6 +1424,104 @@ test('WASM Engine SIMD Annex-B scanner & zero-copy Arena API match standard remu
   assert.equal(dv.getUint32(trun.off + 20 + 4, false), 4 + largeIdr.length);
   assert.equal(dv.getUint32(trun.off + 20 + 16 + 4, false), 4 + largePSlice.length);
 });
+
+test('M3U parser preserves channel names containing commas in #EXTINF', () => {
+  const m3u = `#EXTM3U
+#EXTINF:-1 tvg-id="cnn.es" group-title="Noticias, Mundo",CNN, Español HD
+https://stream.example.com/cnnes/live.m3u8`;
+
+  const parsed = parseM3uPlaylist(m3u);
+  assert.equal(parsed.channels.length, 1);
+  assert.equal(parsed.channels[0].tvgId, 'cnn.es');
+  assert.equal(parsed.channels[0].group, 'Noticias, Mundo');
+  assert.equal(parsed.channels[0].name, 'CNN, Español HD');
+});
+
+test('selectSupportedSourceBufferCodec rejects unsupported HEVC/AV1/E-AC-3 instead of falling back to H.264/AAC', () => {
+  const onlyH264Aac = (mime: string) =>
+    !mime.includes('hev1') &&
+    !mime.includes('av01') &&
+    !mime.includes('ec-3') &&
+    !mime.includes('avc1.999999') &&
+    (mime.includes('avc1') || mime.includes('mp4a'));
+
+  assert.equal(
+    selectSupportedSourceBufferCodec('video', 'video/mp4; codecs="hev1.1.6.L93.B0"', onlyH264Aac),
+    null,
+  );
+  assert.equal(
+    selectSupportedSourceBufferCodec('video', 'video/mp4; codecs="av01.0.04M.08,mp4a.40.2"', onlyH264Aac),
+    null,
+  );
+  assert.equal(
+    selectSupportedSourceBufferCodec('audio', 'audio/mp4; codecs="ec-3"', onlyH264Aac),
+    null,
+  );
+
+  assert.equal(
+    selectSupportedSourceBufferCodec('video', 'video/mp4; codecs="avc1.999999"', onlyH264Aac),
+    'video/mp4; codecs="avc1.640028,mp4a.40.2"',
+  );
+  assert.equal(
+    selectSupportedSourceBufferCodec('video', '', () => false),
+    null,
+  );
+});
+
+test('WASM Engine recovers after VIDEO_PES_SIZE (4 MiB) overflow and decodes subsequent valid IDR frame', async () => {
+  const wasmPath = path.resolve(process.cwd(), 'public/wasm/hls-engine.wasm');
+  const engine = await HlsWasmEngine.create(fs.readFileSync(wasmPath));
+
+  const patPayload = new Uint8Array([
+    0x00, 0x00, 0xB0, 0x0D, 0x00, 0x01, 0xC1, 0x00, 0x00,
+    0x00, 0x01, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00,
+  ]);
+  const pmtPayload = new Uint8Array([
+    0x00, 0x02, 0xB0, 0x12, 0x00, 0x01, 0xC1, 0x00, 0x00,
+    0xE1, 0x00, 0xF0, 0x00,
+    0x1B, 0xE1, 0x00, 0xF0, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+  ]);
+
+  // 4.1 MiB of non-start-code garbage (~22,850 packets) to trigger ERR_VIDEO_PES_OVERFLOW
+  const garbageBytes = 4 * 1024 * 1024 + 128 * 1024;
+  const garbagePktCount = Math.ceil(garbageBytes / 184);
+
+  const sps = [0x67, 0x42, 0xE0, 0x1E, 0xDA, 0x02, 0x80, 0xBF, 0xE5, 0x84];
+  const pps = [0x68, 0xCE, 0x3C, 0x80];
+  const idr = [0x65, 0x88, 0x84, 0x21, 0xA0];
+  const recoveryPes = new Uint8Array([
+    0x00, 0x00, 0x01, 0xE0, 0x00, 0x00, 0x80, 0x80, 0x05,
+    ...encodePtsOrDtsBytes(90000n, 2),
+    0x00, 0x00, 0x00, 0x01, 0x09, 0x10,
+    0x00, 0x00, 0x00, 0x01, ...sps,
+    0x00, 0x00, 0x00, 0x01, ...pps,
+    0x00, 0x00, 0x00, 0x01, ...idr,
+  ]);
+
+  const totalPkts = 2 + 1 + garbagePktCount + 1;
+  const ts = new Uint8Array(totalPkts * 188);
+  ts.set(buildTsPacket(0x0000, true, patPayload, 0), 0);
+  ts.set(buildTsPacket(0x1000, true, pmtPayload, 0), 188);
+
+  // First video packet opens PES with valid PTS
+  const pesStart = new Uint8Array(184).fill(0x5A);
+  pesStart.set([0x00, 0x00, 0x01, 0xE0, 0x00, 0x00, 0x80, 0x80, 0x05, ...encodePtsOrDtsBytes(60000n, 2)], 0);
+  let cc = 0;
+  ts.set(buildTsPacket(0x0100, true, pesStart, cc++ & 0x0F), 376);
+
+  const garbageChunk = new Uint8Array(184).fill(0x5A);
+  for (let p = 0; p < garbagePktCount; p++) {
+    ts.set(buildTsPacket(0x0100, false, garbageChunk, cc++ & 0x0F), (3 + p) * 188);
+  }
+  ts.set(buildTsPacket(0x0100, true, recoveryPes, cc++ & 0x0F), (3 + garbagePktCount) * 188);
+
+  const res = engine.remuxTsSegment(ts);
+  assert.ok((res.stats.errorFlags & WasmErrorFlag.VideoPesOverflow) !== 0);
+  assert.equal(res.hasOutput, true);
+  assert.equal(res.stats.keyframeCount, 1);
+});
+
 
 
 

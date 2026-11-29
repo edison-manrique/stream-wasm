@@ -739,20 +739,39 @@ function scanAndSplitVideoAu(): void {
 
 @inline
 function appendVideoEsBytes(srcPtr: usize, len: i32): void {
-  if (len <= 0) return;
-  const avail = <i32>VIDEO_PES_SIZE - DemuxState.videoPesLen;
-  if (len > avail) {
-    DemuxState.errorFlags |= ERR_VIDEO_PES_OVERFLOW;
-  }
-  const copyLen = min(len, avail);
-  if (copyLen > 0) {
+  let rem = len;
+  let curPtr = srcPtr;
+  while (rem > 0) {
+    const avail = <i32>VIDEO_PES_SIZE - DemuxState.videoPesLen;
+    if (rem > avail) {
+      DemuxState.errorFlags |= ERR_VIDEO_PES_OVERFLOW;
+      // Descarta el AU corrupto/desbordado en lugar de contaminar mdat y reanuda en el siguiente start code
+      DemuxState.videoPesLen = 0;
+      DemuxState.auScanPos = 0;
+      DemuxState.curAuHasAnyNal = false;
+      DemuxState.curAuHasVcl = false;
+      DemuxState.curAuHasPts = false;
+      DemuxState.curAuHasDts = false;
+      DemuxState.curAuActive = true;
+      resetAuScanMeta();
+      if (rem > <i32>VIDEO_PES_SIZE) {
+        const skip = rem - <i32>VIDEO_PES_SIZE;
+        curPtr += <usize>skip;
+        rem = <i32>VIDEO_PES_SIZE;
+      }
+      memory.copy(VIDEO_PES_PTR, curPtr, <usize>rem);
+      DemuxState.videoPesLen = rem;
+      scanAndSplitVideoAu();
+      break;
+    }
     memory.copy(
       VIDEO_PES_PTR + <usize>DemuxState.videoPesLen,
-      srcPtr,
-      <usize>copyLen,
+      curPtr,
+      <usize>rem,
     );
-    DemuxState.videoPesLen += copyLen;
+    DemuxState.videoPesLen += rem;
     scanAndSplitVideoAu();
+    break;
   }
 }
 

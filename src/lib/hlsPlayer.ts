@@ -12,6 +12,7 @@ import {
   inspectMp4Init,
   looksLikeMpegTs,
   resolveCmafCodecString,
+  selectSupportedSourceBufferCodec,
 } from './mp4Inspect';
 import {
   type BufferedTimeRange,
@@ -1598,19 +1599,15 @@ export class IntegratedHlsPlayer {
       }
     }
 
-    const candidates =
-      track.kind === 'audio'
-        ? [codecString, 'audio/mp4; codecs="mp4a.40.2"', 'audio/mp4; codecs="mp4a.40.5"']
-        : [
-            codecString,
-            'video/mp4; codecs="avc1.640028,mp4a.40.2"',
-            'video/mp4; codecs="avc1.42E01E,mp4a.40.2"',
-            'video/mp4; codecs="avc1.4d4028"',
-            'video/mp4; codecs="avc1.42E01E"',
-            'video/mp4; codecs="mp4a.40.2"',
-          ];
-
-    const chosen = candidates.find((c) => MediaSource.isTypeSupported(c)) ?? candidates[1];
+    const chosen = selectSupportedSourceBufferCodec(
+      track.kind,
+      codecString,
+      (mime) => MediaSource.isTypeSupported(mime),
+    );
+    if (!chosen) {
+      const label = formatStreamCodecLabel(codecString, codecString || 'Desconocido');
+      throw new Error(`Códec no soportado por el navegador (${label})`);
+    }
     track.currentCodecString = chosen;
     track.sourceBuffer = this.mediaSource.addSourceBuffer(chosen);
   }
@@ -2004,6 +2001,8 @@ export class IntegratedHlsPlayer {
   destroy(): void {
     this.destroyed = true;
     this.teardownPlayback();
+    this.wasmEngine = null;
+    this.audioWasmEngine = null;
     this.aesKeyCache.clear();
   }
 }

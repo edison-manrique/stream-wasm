@@ -143,6 +143,7 @@ export function parseM3uPlaylist(content: string): ParsedM3uPlaylist {
         if (ch === '"') inQuotes = !inQuotes;
         else if (ch === ',' && !inQuotes) {
           commaIdx = j;
+          break;
         }
       }
       const metaPart = commaIdx >= 0 ? afterPrefix.slice(0, commaIdx) : afterPrefix;

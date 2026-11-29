@@ -31,6 +31,7 @@ export {
   resolveCmafCodecString,
   formatStreamCodecLabel,
   looksLikeMpegTs,
+  selectSupportedSourceBufferCodec,
 } from './lib/mp4Inspect';
 export type { Mp4InitInfo } from './lib/mp4Inspect';
 
