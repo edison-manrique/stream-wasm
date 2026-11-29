@@ -471,8 +471,7 @@
   height: 100%;
   width: min(86vw, 336px);
   z-index: 35;
-  background-color: rgba(12, 14, 20, 0.92);
-  backdrop-filter: blur(16px);
+  background-color: rgba(12, 14, 20, 0.96);
   border-right: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow: 16px 0 40px rgba(0, 0, 0, 0.72);
   transform: translateX(-100%);

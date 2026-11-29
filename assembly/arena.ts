@@ -23,6 +23,7 @@
 
 export const MAX_VIDEO_SAMPLES: i32 = 2048;
 export const MAX_AUDIO_SAMPLES: i32 = 4096;
+export const MAX_AU_NALUS: i32 = 1024;
 export const MAX_SPECTRUM_BINS: i32 = 64;
 export const SPECTRUM_IN_SIZE: usize = 1024;       // 1 KiB FFT input aislado de TS_INPUT
 export const MAX_SPS_PPS_BYTES: usize = 256;
@@ -43,6 +44,7 @@ export const V_U64_BYTES: usize = (<usize>MAX_VIDEO_SAMPLES) << 3;
 export const V_U32_BYTES: usize = (<usize>MAX_VIDEO_SAMPLES) << 2;
 export const V_U8_BYTES: usize = <usize>MAX_VIDEO_SAMPLES;
 export const VIDEO_SOA_SIZE: usize = V_U64_BYTES * 2 + V_U32_BYTES * 2 + V_U8_BYTES;
+export const AU_NAL_BYTES: usize = (<usize>MAX_AU_NALUS) << 2;
 
 // Audio SoA: u64 pts + i32 off + i32 size + u32 dur
 export const A_U64_BYTES: usize = (<usize>MAX_AUDIO_SAMPLES) << 3;
@@ -64,6 +66,7 @@ export const DEMUX_STATE_SIZE: usize =
   VIDEO_HDR_BUF_SIZE +
   ADTS_CARRY_SIZE +
   VIDEO_SOA_SIZE +
+  AU_NAL_BYTES * 2 +
   AUDIO_SOA_SIZE +
   SPECTRUM_IN_SIZE +
   SPECTRUM_OUT_SIZE;
@@ -110,9 +113,11 @@ export const V_DTS_PTR: usize = V_PTS_PTR + V_U64_BYTES;
 export const V_OFF_PTR: usize = V_DTS_PTR + V_U64_BYTES;
 export const V_SIZE_PTR: usize = V_OFF_PTR + V_U32_BYTES;
 export const V_KEY_PTR: usize = V_SIZE_PTR + V_U32_BYTES;
+export const AU_NAL_OFF_PTR: usize = V_KEY_PTR + V_U8_BYTES;
+export const AU_NAL_LEN_PTR: usize = AU_NAL_OFF_PTR + AU_NAL_BYTES;
 
 // Carriles SoA de muestras de audio
-export const A_PTS_PTR: usize = V_KEY_PTR + V_U8_BYTES;
+export const A_PTS_PTR: usize = AU_NAL_LEN_PTR + AU_NAL_BYTES;
 export const A_OFF_PTR: usize = A_PTS_PTR + A_U64_BYTES;
 export const A_SIZE_PTR: usize = A_OFF_PTR + A_U32_BYTES;
 export const A_DUR_PTR: usize = A_SIZE_PTR + A_U32_BYTES;

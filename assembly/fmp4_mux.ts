@@ -460,7 +460,9 @@ export function buildMediaSegmentZeroAlloc(includeVideo: bool, includeAudio: boo
 
       pos = wU32(base, pos, dur);
       pos = wU32(base, pos, sz);
-      pos = wU32(base, pos, isKey ? 0x02000000 : 0x01010000);
+      // Little-endian de 0x02000000 (keyframe) / 0x01010000 (non-key) para evitar bswap en bucle caliente
+      store<u32>(base + <usize>pos, isKey ? 0x00000002 : 0x00000101);
+      pos += 4;
       pos = wU32(base, pos, <u32>cts);
 
       cursorDts += <u64>dur;

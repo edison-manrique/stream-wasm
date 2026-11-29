@@ -1306,5 +1306,124 @@ test('WASM Engine splits Access Units across unaligned PES packets and split Ann
   assert.equal(sz2, 4 + slice2.length);
 });
 
+test('WASM Engine SIMD Annex-B scanner & zero-copy Arena API match standard remux output', async () => {
+  const wasmPath = path.resolve(process.cwd(), 'public/wasm/hls-engine.wasm');
+  const wasmBytes = fs.readFileSync(wasmPath);
+  const engineCopy = await HlsWasmEngine.create(wasmBytes);
+  const engineZero = await HlsWasmEngine.create(wasmBytes);
+
+  const patPayload = new Uint8Array([
+    0x00, 0x00, 0xB0, 0x0D, 0x00, 0x01, 0xC1, 0x00, 0x00,
+    0x00, 0x01, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00,
+  ]);
+  const pmtPayload = new Uint8Array([
+    0x00, 0x02, 0xB0, 0x12, 0x00, 0x01, 0xC1, 0x00, 0x00,
+    0xE1, 0x00, 0xF0, 0x00,
+    0x1B, 0xE1, 0x00, 0xF0, 0x00,
+    0x00, 0x00, 0x00, 0x00,
+  ]);
+
+  const sps = [0x67, 0x42, 0xE0, 0x1E, 0xDA, 0x02, 0x80, 0xBF, 0xE5, 0x84];
+  const pps = [0x68, 0xCE, 0x3C, 0x80];
+  // Large IDR (>2048 bytes, no stray 0x00 bytes except at specific offsets) to exercise 32B v128 SIMD path
+  const largeIdr = new Uint8Array(2400);
+  largeIdr.fill(0x5A);
+  largeIdr[0] = 0x65;
+  largeIdr[73] = 0x00;
+  largeIdr[74] = 0x00; // two zeros (NOT a start code!)
+  largeIdr[75] = 0x02;
+  largeIdr[999] = 0x00; // isolated zero inside SIMD lane
+
+  const largePSlice = new Uint8Array(900);
+  largePSlice.fill(0x7B);
+  largePSlice[0] = 0x41;
+  largePSlice[511] = 0x00;
+
+  const pes0 = new Uint8Array([
+    0x00, 0x00, 0x01, 0xE0, 0x00, 0x00, 0x80, 0x80, 0x05,
+    ...encodePtsOrDtsBytes(90000n, 2),
+    0x00, 0x00, 0x00, 0x01, 0x09, 0x10,
+    0x00, 0x00, 0x00, 0x01, ...sps,
+    0x00, 0x00, 0x00, 0x01, ...pps,
+    0x00, 0x00, 0x00, 0x01, ...largeIdr,
+  ]);
+  const pes1 = new Uint8Array([
+    0x00, 0x00, 0x01, 0xE0, 0x00, 0x00, 0x80, 0x80, 0x05,
+    ...encodePtsOrDtsBytes(93000n, 2),
+    0x00, 0x00, 0x00, 0x01, 0x09, 0x30,
+    0x00, 0x00, 0x00, 0x01, ...largePSlice,
+  ]);
+
+  const packetize = (pes: Uint8Array, startCc: number) => {
+    const pkts: Uint8Array[] = [];
+    let off = 0;
+    let cc = startCc;
+    let first = true;
+    while (off < pes.length) {
+      const chunk = pes.subarray(off, off + 184);
+      const pkt = new Uint8Array(188);
+      pkt[0] = 0x47;
+      pkt[1] = (first ? 0x40 : 0x00) | 0x01;
+      pkt[2] = 0x00;
+      if (chunk.length < 184) {
+        const pad = 184 - chunk.length;
+        pkt[3] = 0x30 | (cc & 0x0F);
+        pkt[4] = pad - 1;
+        if (pad > 1) {
+          pkt[5] = 0x00;
+          pkt.fill(0xFF, 6, 4 + pad);
+        }
+        pkt.set(chunk, 4 + pad);
+      } else {
+        pkt[3] = 0x10 | (cc & 0x0F);
+        pkt.set(chunk, 4);
+      }
+      pkts.push(pkt);
+      off += chunk.length;
+      cc = (cc + 1) & 0x0F;
+      first = false;
+    }
+    return { pkts, nextCc: cc };
+  };
+
+  const p0 = packetize(pes0, 0);
+  const p1 = packetize(pes1, p0.nextCc);
+  const allPkts = [
+    buildTsPacket(0x0000, true, patPayload, 0),
+    buildTsPacket(0x1000, true, pmtPayload, 0),
+    ...p0.pkts,
+    ...p1.pkts,
+  ];
+  const ts = new Uint8Array(allPkts.length * 188);
+  allPkts.forEach((pkt, idx) => ts.set(pkt, idx * 188));
+
+  const copyRes = engineCopy.remuxTsSegment(ts);
+  assert.equal(copyRes.hasOutput, true);
+  assert.equal(copyRes.stats.keyframeCount, 1);
+
+  const arenaView = engineZero.getInputBufferView(ts.byteLength);
+  assert.equal(arenaView.byteLength, ts.byteLength);
+  arenaView.set(ts);
+  const zeroRes = engineZero.remuxTsFromArena(ts.byteLength, true);
+
+  assert.equal(zeroRes.hasOutput, true);
+  assert.equal(zeroRes.stats.keyframeCount, 1);
+  assert.equal(zeroRes.initSegment!.buffer, engineZero.getInputBufferView(0).buffer);
+  assert.equal(zeroRes.mediaSegment!.buffer, engineZero.getInputBufferView(0).buffer);
+  assert.deepEqual(Buffer.from(zeroRes.initSegment!), Buffer.from(copyRes.initSegment!));
+  assert.deepEqual(Buffer.from(zeroRes.mediaSegment!), Buffer.from(copyRes.mediaSegment!));
+
+  const trun = findFirstTrun(copyRes.mediaSegment!);
+  assert.equal(trun.count, 2);
+  const dv = new DataView(
+    copyRes.mediaSegment!.buffer,
+    copyRes.mediaSegment!.byteOffset,
+    copyRes.mediaSegment!.byteLength,
+  );
+  assert.equal(dv.getUint32(trun.off + 20 + 4, false), 4 + largeIdr.length);
+  assert.equal(dv.getUint32(trun.off + 20 + 16 + 4, false), 4 + largePSlice.length);
+});
+
+
 
 

@@ -5,6 +5,8 @@ import {
   AUDIO_MDAT_PTR,
   AUDIO_PES_PTR,
   AUDIO_PES_SIZE,
+  AU_NAL_LEN_PTR,
+  AU_NAL_OFF_PTR,
   A_DUR_PTR,
   A_OFF_PTR,
   A_PTS_PTR,
@@ -17,6 +19,7 @@ import {
   ERR_VIDEO_PES_OVERFLOW,
   ERR_VIDEO_SAMPLES_OVERFLOW,
   MAX_AUDIO_SAMPLES,
+  MAX_AU_NALUS,
   MAX_SPS_PPS_BYTES,
   MAX_VIDEO_SAMPLES,
   MEDIA_OUT_PTR,
@@ -144,6 +147,10 @@ export class DemuxState {
   static pendingPesUsed: bool = false;
   static sawAudInSegment: bool = false;
   static auScanPos: i32 = 0;
+  static auNalCount: i32 = 0;
+  static curAuNalStart: i32 = -1;
+  static auNalOverflowed: bool = false;
+  static auLastRecordedEnd: i32 = 0;
   static collectingVideoHdr: bool = false;
   static videoHdrLen: i32 = 0;
   static videoHdrTarget: i32 = 9;
@@ -203,6 +210,10 @@ export class DemuxState {
     DemuxState.pendingPesUsed = false;
     DemuxState.sawAudInSegment = false;
     DemuxState.auScanPos = 0;
+    DemuxState.auNalCount = 0;
+    DemuxState.curAuNalStart = -1;
+    DemuxState.auNalOverflowed = false;
+    DemuxState.auLastRecordedEnd = 0;
     DemuxState.collectingVideoHdr = false;
     DemuxState.videoHdrLen = 0;
     DemuxState.videoHdrTarget = 9;
@@ -236,6 +247,10 @@ export class DemuxState {
     DemuxState.pendingPesUsed = false;
     DemuxState.sawAudInSegment = false;
     DemuxState.auScanPos = 0;
+    DemuxState.auNalCount = 0;
+    DemuxState.curAuNalStart = -1;
+    DemuxState.auNalOverflowed = false;
+    DemuxState.auLastRecordedEnd = 0;
     DemuxState.collectingVideoHdr = false;
     DemuxState.videoHdrLen = 0;
     DemuxState.videoHdrTarget = 9;
@@ -359,6 +374,28 @@ function handleNalUnit(nalPtr: usize, naluLen: i32, sampleState: i32): i32 {
   return nextState;
 }
 
+@inline
+function recordClosedAuNal(start: i32, end: i32): void {
+  if (start < 0 || end <= start || DemuxState.auNalOverflowed) return;
+  const count = DemuxState.auNalCount;
+  if (count < MAX_AU_NALUS) {
+    store<i32>(AU_NAL_OFF_PTR + (<usize>count << 2), start);
+    store<i32>(AU_NAL_LEN_PTR + (<usize>count << 2), end - start);
+    DemuxState.auNalCount = count + 1;
+    DemuxState.auLastRecordedEnd = end;
+  } else {
+    DemuxState.auNalOverflowed = true;
+  }
+}
+
+@inline
+function resetAuScanMeta(): void {
+  DemuxState.auNalCount = 0;
+  DemuxState.curAuNalStart = -1;
+  DemuxState.auNalOverflowed = false;
+  DemuxState.auLastRecordedEnd = 0;
+}
+
 function flushVideoPes(len: i32): void {
   if (len <= 0) {
     DemuxState.curAuActive = false;
@@ -366,6 +403,7 @@ function flushVideoPes(len: i32): void {
     DemuxState.curAuHasVcl = false;
     DemuxState.curAuHasPts = false;
     DemuxState.curAuHasDts = false;
+    resetAuScanMeta();
     return;
   }
   if (DemuxState.videoSampleCount >= MAX_VIDEO_SAMPLES) {
@@ -375,6 +413,7 @@ function flushVideoPes(len: i32): void {
     DemuxState.curAuHasVcl = false;
     DemuxState.curAuHasPts = false;
     DemuxState.curAuHasDts = false;
+    resetAuScanMeta();
     return;
   }
 
@@ -395,57 +434,114 @@ function flushVideoPes(len: i32): void {
 
   const sampleStartOffset = DemuxState.videoMdatLen;
   let sampleState = 0;
-  let i = 0;
-  let nalStart = -1;
 
-  // Escaneo rápido Annex-B con SWAR de 64 bits (8 bytes/ciclo cuando no hay ceros)
-  while (i + 2 < len) {
-    if (i + 8 <= len) {
-      const word = load<u64>(VIDEO_PES_PTR + <usize>i);
-      const zeroMask = (word - SWAR_ZERO_LO) & ~word & SWAR_ZERO_HI;
-      if (zeroMask == 0) {
-        i += 8;
-        continue;
-      }
-      const firstZeroIdx = <i32>(ctz<u64>(zeroMask) >> 3);
-      i += firstZeroIdx;
-      if (i + 2 >= len) break;
-    } else if (load<u8>(VIDEO_PES_PTR + <usize>i) != 0) {
-      i++;
-      continue;
-    }
-
-    if (load<u8>(VIDEO_PES_PTR + <usize>(i + 1)) != 0) {
-      i += 2;
-      continue;
-    }
-
-    const b2 = load<u8>(VIDEO_PES_PTR + <usize>(i + 2));
-    let scLen = 0;
-    if (b2 == 1) {
-      scLen = 3;
-    } else if (b2 == 0) {
-      if (i + 3 < len && load<u8>(VIDEO_PES_PTR + <usize>(i + 3)) == 1) {
-        scLen = 4;
-      }
-    } else {
-      i += 3;
-      continue;
-    }
-
-    if (scLen > 0) {
-      if (nalStart >= 0 && i > nalStart) {
-        sampleState = handleNalUnit(VIDEO_PES_PTR + <usize>nalStart, i - nalStart, sampleState);
-      }
-      i += scLen;
-      nalStart = i;
-    } else {
-      i++;
-    }
+  // 1) Despacho directo sin reescaneo de todos los NALUs ya localizados en scanAndSplitVideoAu()
+  const closedCount = DemuxState.auNalCount;
+  for (let n = 0; n < closedCount; n++) {
+    const nOff = load<i32>(AU_NAL_OFF_PTR + (<usize>n << 2));
+    const nLen = load<i32>(AU_NAL_LEN_PTR + (<usize>n << 2));
+    sampleState = handleNalUnit(VIDEO_PES_PTR + <usize>nOff, nLen, sampleState);
   }
 
-  if (nalStart >= 0 && len > nalStart) {
-    sampleState = handleNalUnit(VIDEO_PES_PTR + <usize>nalStart, len - nalStart, sampleState);
+  if (DemuxState.auNalOverflowed) {
+    // Fallback SIMD+SWAR solo si un frame excede MAX_AU_NALUS (1024 NALUs en un AU)
+    const zeroVec = i8x16.splat(0);
+    let i = DemuxState.auLastRecordedEnd;
+    let nalStart = -1;
+    while (i + 2 < len) {
+      if (i + 32 <= len) {
+        const c0 = v128.load(VIDEO_PES_PTR + <usize>i);
+        const c1 = v128.load(VIDEO_PES_PTR + <usize>(i + 16));
+        const minBytes = i8x16.min_u(c0, c1);
+        if (i8x16.bitmask(i8x16.eq(minBytes, zeroVec)) == 0) {
+          i += 32;
+          continue;
+        }
+        const m0 = i8x16.bitmask(i8x16.eq(c0, zeroVec));
+        if (m0 != 0) {
+          i += <i32>ctz<i32>(m0);
+        } else {
+          const m1 = i8x16.bitmask(i8x16.eq(c1, zeroVec));
+          i += 16 + <i32>ctz<i32>(m1);
+        }
+        if (i + 2 >= len) break;
+      } else if (i + 8 <= len) {
+        const word = load<u64>(VIDEO_PES_PTR + <usize>i);
+        const zeroMask = (word - SWAR_ZERO_LO) & ~word & SWAR_ZERO_HI;
+        if (zeroMask == 0) {
+          i += 8;
+          continue;
+        }
+        const firstZeroIdx = <i32>(ctz<u64>(zeroMask) >> 3);
+        i += firstZeroIdx;
+        if (i + 2 >= len) break;
+      } else if (load<u8>(VIDEO_PES_PTR + <usize>i) != 0) {
+        i++;
+        continue;
+      }
+
+      if (load<u8>(VIDEO_PES_PTR + <usize>(i + 1)) != 0) {
+        i += 2;
+        continue;
+      }
+
+      const b2 = load<u8>(VIDEO_PES_PTR + <usize>(i + 2));
+      let scLen = 0;
+      if (b2 == 1) {
+        scLen = 3;
+      } else if (b2 == 0) {
+        if (i + 3 < len && load<u8>(VIDEO_PES_PTR + <usize>(i + 3)) == 1) {
+          scLen = 4;
+        }
+      } else {
+        i += 3;
+        continue;
+      }
+
+      if (scLen > 0) {
+        if (nalStart >= 0 && i > nalStart) {
+          sampleState = handleNalUnit(VIDEO_PES_PTR + <usize>nalStart, i - nalStart, sampleState);
+        }
+        i += scLen;
+        nalStart = i;
+      } else {
+        i++;
+      }
+    }
+
+    if (nalStart >= 0 && len > nalStart) {
+      sampleState = handleNalUnit(VIDEO_PES_PTR + <usize>nalStart, len - nalStart, sampleState);
+    }
+  } else if (DemuxState.curAuNalStart >= 0 && DemuxState.curAuNalStart < len) {
+    // 2) Último NALU abierto al final del segmento: solo revisamos la cola [auScanPos..len) (~0-4 bytes)
+    let nalStart = DemuxState.curAuNalStart;
+    let i = max(nalStart, DemuxState.auScanPos);
+    while (i + 2 < len) {
+      if (
+        load<u8>(VIDEO_PES_PTR + <usize>i) == 0 &&
+        load<u8>(VIDEO_PES_PTR + <usize>(i + 1)) == 0
+      ) {
+        const b2 = load<u8>(VIDEO_PES_PTR + <usize>(i + 2));
+        let scLen = 0;
+        if (b2 == 1) {
+          scLen = 3;
+        } else if (b2 == 0 && i + 3 < len && load<u8>(VIDEO_PES_PTR + <usize>(i + 3)) == 1) {
+          scLen = 4;
+        }
+        if (scLen > 0) {
+          if (i > nalStart) {
+            sampleState = handleNalUnit(VIDEO_PES_PTR + <usize>nalStart, i - nalStart, sampleState);
+          }
+          i += scLen;
+          nalStart = i;
+          continue;
+        }
+      }
+      i++;
+    }
+    if (len > nalStart) {
+      sampleState = handleNalUnit(VIDEO_PES_PTR + <usize>nalStart, len - nalStart, sampleState);
+    }
   }
 
   // No emitir frames de video antes de conocer SPS + PPS válidos
@@ -456,6 +552,7 @@ function flushVideoPes(len: i32): void {
     DemuxState.curAuHasVcl = false;
     DemuxState.curAuHasPts = false;
     DemuxState.curAuHasDts = false;
+    resetAuScanMeta();
     return;
   }
 
@@ -486,16 +583,34 @@ function flushVideoPes(len: i32): void {
   DemuxState.curAuHasVcl = false;
   DemuxState.curAuHasPts = false;
   DemuxState.curAuHasDts = false;
+  resetAuScanMeta();
 }
 
-// Detecta límites reales de Access Unit en flujo Annex-B aunque el muxer no alinee PES a fronteras de frame
+// Detecta límites reales de Access Unit en flujo Annex-B y registra NALUs en un solo pase SIMD (32B/ciclo)
 function scanAndSplitVideoAu(): void {
   let len = DemuxState.videoPesLen;
   let i = DemuxState.auScanPos;
   let nextScanPos = -1;
+  const zeroVec = i8x16.splat(0);
 
   while (i + 3 < len) {
-    if (i + 8 <= len) {
+    if (i + 32 <= len) {
+      const c0 = v128.load(VIDEO_PES_PTR + <usize>i);
+      const c1 = v128.load(VIDEO_PES_PTR + <usize>(i + 16));
+      const minBytes = i8x16.min_u(c0, c1);
+      if (i8x16.bitmask(i8x16.eq(minBytes, zeroVec)) == 0) {
+        i += 32;
+        continue;
+      }
+      const m0 = i8x16.bitmask(i8x16.eq(c0, zeroVec));
+      if (m0 != 0) {
+        i += <i32>ctz<i32>(m0);
+      } else {
+        const m1 = i8x16.bitmask(i8x16.eq(c1, zeroVec));
+        i += 16 + <i32>ctz<i32>(m1);
+      }
+      if (i + 3 >= len) break;
+    } else if (i + 8 <= len) {
       const word = load<u64>(VIDEO_PES_PTR + <usize>i);
       const zeroMask = (word - SWAR_ZERO_LO) & ~word & SWAR_ZERO_HI;
       if (zeroMask == 0) {
@@ -555,6 +670,11 @@ function scanAndSplitVideoAu(): void {
       DemuxState.sawAudInSegment = true;
     }
 
+    if (DemuxState.curAuNalStart >= 0) {
+      recordClosedAuNal(DemuxState.curAuNalStart, scStart);
+      DemuxState.curAuNalStart = -1;
+    }
+
     let startsNewAu = false;
     if (DemuxState.curAuHasVcl) {
       if (nalType == 9 || nalType == 7 || nalType == 8 || nalType == 6) {
@@ -606,6 +726,7 @@ function scanAndSplitVideoAu(): void {
     if (nalType >= 1 && nalType <= 5) {
       DemuxState.curAuHasVcl = true;
     }
+    DemuxState.curAuNalStart = nalHdrPos;
     i = nalHdrPos + 1;
   }
 
@@ -1062,31 +1183,33 @@ export function demuxTsBuffer(byteLength: i32): void {
 
   let i = 0;
   while (i + TS_PACKET_SIZE <= byteLength) {
-    if (load<u8>(TS_INPUT_PTR + <usize>i) != TS_SYNC_BYTE) {
+    const pktPtr = TS_INPUT_PTR + <usize>i;
+    if (load<u8>(pktPtr) != TS_SYNC_BYTE) {
       i++;
       continue;
     }
     if (
       i + TS_PACKET_SIZE < byteLength &&
-      load<u8>(TS_INPUT_PTR + <usize>(i + TS_PACKET_SIZE)) != TS_SYNC_BYTE
+      load<u8>(pktPtr + <usize>TS_PACKET_SIZE) != TS_SYNC_BYTE
     ) {
       i++;
       continue;
     }
 
     DemuxState.processedPackets++;
-    const hdr = bswap<u32>(load<u32>(TS_INPUT_PTR + <usize>i));
-    if ((hdr & 0x00800000) != 0) {
+    const b1 = <i32>load<u8>(pktPtr + 1);
+    if ((b1 & 0x80) != 0) {
       // transport_error_indicator activo
       DemuxState.errorFlags |= ERR_TS_PACKET_LOSS;
       i += TS_PACKET_SIZE;
       continue;
     }
 
-    const pusi = (hdr & 0x00400000) != 0;
-    const pid = <i32>((hdr >> 8) & 0x1FFF);
-    const afc = <i32>((hdr >> 4) & 0x03);
-    const cc = <i32>(hdr & 0x0F);
+    const pusi = (b1 & 0x40) != 0;
+    const pid = ((b1 & 0x1F) << 8) | <i32>load<u8>(pktPtr + 2);
+    const b3 = <i32>load<u8>(pktPtr + 3);
+    const afc = (b3 >> 4) & 0x03;
+    const cc = b3 & 0x0F;
 
     let payloadOffset = i + 4;
     const packetEnd = i + TS_PACKET_SIZE;
@@ -1106,11 +1229,8 @@ export function demuxTsBuffer(byteLength: i32): void {
 
     if ((afc & 0x01) != 0 && payloadOffset < packetEnd && pid != 0x1FFF) {
       const payloadLen = packetEnd - payloadOffset;
-      if (pid == 0) {
-        processPsiPacket(pid, payloadOffset, packetEnd, pusi, true);
-      } else if (DemuxState.pmtPid >= 0 && pid == DemuxState.pmtPid) {
-        processPsiPacket(pid, payloadOffset, packetEnd, pusi, false);
-      } else if (DemuxState.videoPid >= 0 && pid == DemuxState.videoPid) {
+      // Ordenado por frecuencia en 1080p: video (~90%), audio (~8%), PAT/PMT (~2%)
+      if (pid == DemuxState.videoPid) {
         if (DemuxState.lastVideoCc >= 0 && !hasDiscontinuity) {
           if (cc == DemuxState.lastVideoCc) {
             i += TS_PACKET_SIZE;
@@ -1122,7 +1242,7 @@ export function demuxTsBuffer(byteLength: i32): void {
         }
         DemuxState.lastVideoCc = cc;
         processVideoPacket(payloadOffset, payloadLen, pusi);
-      } else if (DemuxState.audioPid >= 0 && pid == DemuxState.audioPid) {
+      } else if (pid == DemuxState.audioPid) {
         if (DemuxState.lastAudioCc >= 0 && !hasDiscontinuity) {
           if (cc == DemuxState.lastAudioCc) {
             i += TS_PACKET_SIZE;
@@ -1143,6 +1263,10 @@ export function demuxTsBuffer(byteLength: i32): void {
           );
           DemuxState.audioPesLen += payloadLen;
         }
+      } else if (pid == 0) {
+        processPsiPacket(pid, payloadOffset, packetEnd, pusi, true);
+      } else if (pid == DemuxState.pmtPid) {
+        processPsiPacket(pid, payloadOffset, packetEnd, pusi, false);
       }
     }
 

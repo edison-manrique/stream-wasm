@@ -263,23 +263,53 @@ export class HlsWasmEngine {
     return src.slice();
   }
 
-  remuxTsSegment(tsBytes: Uint8Array): WasmRemuxResult {
-    return this.remuxWithMode(tsBytes, 0);
+  getMaxInputSize(): number {
+    return this.maxInputSize;
   }
 
-  remuxAacSegment(aacBytes: Uint8Array): WasmRemuxResult {
-    return this.remuxWithMode(aacBytes, 1);
-  }
-
-  private remuxWithMode(bytes: Uint8Array, mode: 0 | 1): WasmRemuxResult {
-    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  getInputBufferView(byteLength = this.maxInputSize): Uint8Array {
     this.refreshViews();
+    const clamped = Math.max(0, Math.min(byteLength, this.maxInputSize));
+    return this.memU8.subarray(this.inputPtr, this.inputPtr + clamped);
+  }
 
+  remuxTsSegment(tsBytes: Uint8Array, zeroCopyOutput = false): WasmRemuxResult {
+    return this.remuxWithMode(tsBytes, 0, zeroCopyOutput);
+  }
+
+  remuxAacSegment(aacBytes: Uint8Array, zeroCopyOutput = false): WasmRemuxResult {
+    return this.remuxWithMode(aacBytes, 1, zeroCopyOutput);
+  }
+
+  remuxTsFromArena(byteLength: number, zeroCopyOutput = false): WasmRemuxResult {
+    return this.executeRemux(byteLength, 0, zeroCopyOutput);
+  }
+
+  remuxAacFromArena(byteLength: number, zeroCopyOutput = false): WasmRemuxResult {
+    return this.executeRemux(byteLength, 1, zeroCopyOutput);
+  }
+
+  private remuxWithMode(
+    bytes: Uint8Array,
+    mode: 0 | 1,
+    zeroCopyOutput: boolean,
+  ): WasmRemuxResult {
+    this.refreshViews();
     if (bytes.byteLength <= this.maxInputSize) {
       this.memU8.set(bytes, this.inputPtr);
     }
+    return this.executeRemux(bytes.byteLength, mode, zeroCopyOutput);
+  }
 
-    this.memView.setInt32(this.paramInPtr + IN_BYTE_LENGTH, bytes.byteLength, true);
+  private executeRemux(
+    byteLength: number,
+    mode: 0 | 1,
+    zeroCopyOutput: boolean,
+  ): WasmRemuxResult {
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.refreshViews();
+
+    this.memView.setInt32(this.paramInPtr + IN_BYTE_LENGTH, byteLength, true);
     this.memView.setInt32(this.paramInPtr + IN_MODE_FLAGS, mode, true);
 
     const produced = this.exports.runRemuxFromParams();
@@ -299,8 +329,18 @@ export class HlsWasmEngine {
     // getMediaSegmentPtr() es dinámico porque moof se ensambla justo antes de MOOF_RESERVE
     const mediaPtr = this.exports.getMediaSegmentPtr();
 
-    const initSegment = initLen > 0 ? mem.slice(this.initPtr, this.initPtr + initLen) : null;
-    const mediaSegment = hasOutput && mediaLen > 0 ? mem.slice(mediaPtr, mediaPtr + mediaLen) : null;
+    const initSegment =
+      initLen > 0
+        ? zeroCopyOutput
+          ? mem.subarray(this.initPtr, this.initPtr + initLen)
+          : mem.slice(this.initPtr, this.initPtr + initLen)
+        : null;
+    const mediaSegment =
+      hasOutput && mediaLen > 0
+        ? zeroCopyOutput
+          ? mem.subarray(mediaPtr, mediaPtr + mediaLen)
+          : mem.slice(mediaPtr, mediaPtr + mediaLen)
+        : null;
 
     const videoPid = view.getInt32(base + OUT_VIDEO_PID, true);
     const audioPid = view.getInt32(base + OUT_AUDIO_PID, true);
@@ -341,7 +381,7 @@ export class HlsWasmEngine {
         lastPtsMs,
         avcCodecHex: avcHex,
         audioProfile,
-        throughputKbps: this.computeThroughputKbps(bytes.byteLength, elapsedMs),
+        throughputKbps: this.computeThroughputKbps(byteLength, elapsedMs),
         errorFlags,
         trackAdded,
         warnings: decodeWasmErrorFlags(errorFlags),

@@ -1054,9 +1054,60 @@ export class IntegratedHlsPlayer {
     }
   }
 
+  private async readResponseIntoArena(
+    response: Response,
+    engine: HlsWasmEngine,
+    byteRange: HlsByteRange | undefined,
+    signal: AbortSignal,
+    gen: number,
+  ): Promise<number | Uint8Array> {
+    const maxInput = engine.getMaxInputSize();
+    if (!response.body || (byteRange && response.status !== 206)) {
+      const raw = new Uint8Array(await response.arrayBuffer());
+      const sliced = sliceByteRangeIfFullResponse(raw, response.status, byteRange);
+      if (sliced.byteLength <= maxInput) {
+        engine.getInputBufferView(sliced.byteLength).set(sliced);
+        return sliced.byteLength;
+      }
+      return sliced;
+    }
+
+    const contentLengthHeader = response.headers.get('content-length');
+    const declaredLength = contentLengthHeader ? Number.parseInt(contentLengthHeader, 10) : 0;
+    if (Number.isFinite(declaredLength) && declaredLength > maxInput) {
+      await response.body.cancel().catch(() => {});
+      return declaredLength;
+    }
+
+    const arenaView = engine.getInputBufferView(maxInput);
+    const reader = response.body.getReader();
+    let offset = 0;
+    try {
+      while (true) {
+        if (this.isStale(gen, signal)) {
+          await reader.cancel().catch(() => {});
+          return 0;
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        if (offset + value.byteLength > maxInput) {
+          offset += value.byteLength;
+          await reader.cancel().catch(() => {});
+          return offset;
+        }
+        arenaView.set(value, offset);
+        offset += value.byteLength;
+      }
+      return offset;
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
   private async appendRemuxedTs(
     track: TrackState,
-    tsBytes: Uint8Array,
+    tsInput: Uint8Array | number,
     seg: HlsSegment,
     signal: AbortSignal,
     gen: number,
@@ -1068,7 +1119,11 @@ export class IntegratedHlsPlayer {
       engine.reset();
     }
 
-    const remuxed = engine.remuxTsSegment(tsBytes);
+    const inputByteLength = typeof tsInput === 'number' ? tsInput : tsInput.byteLength;
+    const remuxed =
+      typeof tsInput === 'number'
+        ? engine.remuxTsFromArena(tsInput, true)
+        : engine.remuxTsSegment(tsInput, true);
     const overflowMask = remuxed.stats.errorFlags & ~WasmErrorFlag.TsPacketLoss;
     if (overflowMask !== 0 && remuxed.stats.warnings.length > 0) {
       console.warn('[stream-wasm]', remuxed.stats.warnings.join('; '));
@@ -1116,7 +1171,7 @@ export class IntegratedHlsPlayer {
       const bitrateKbps =
         level && level.bandwidth > 0
           ? Math.round(level.bandwidth / 1000)
-          : Math.round((tsBytes.byteLength * 8) / Math.max(0.5, seg.duration) / 1000);
+          : Math.round((inputByteLength * 8) / Math.max(0.5, seg.duration) / 1000);
       this.lastEngineMode = 'wasm-mse';
       this.lastBitrateKbps = bitrateKbps;
     }
@@ -1234,15 +1289,34 @@ export class IntegratedHlsPlayer {
       const engine = track.kind === 'audio' ? await this.ensureAudioWasm() : await this.ensureWasm();
       const { response } = await fetchWithCorsFallback(seg.uri, signal, this.preferProxy);
       if (this.isStale(gen, signal)) return;
-      const rawAac = new Uint8Array(await response.arrayBuffer());
-      const aacBytes = await this.maybeDecryptSegment(rawAac, seg.key, seg.sequence, signal, gen);
-      if (this.isStale(gen, signal)) return;
 
-      if (seg.discontinuity && track.hasAppended) {
-        engine.reset();
+      const isEncrypted = Boolean(seg.key && seg.key.method !== 'NONE');
+      let aacInputLen = 0;
+      let remuxed;
+      if (isEncrypted) {
+        const rawAac = new Uint8Array(await response.arrayBuffer());
+        const aacBytes = await this.maybeDecryptSegment(rawAac, seg.key, seg.sequence, signal, gen);
+        if (this.isStale(gen, signal)) return;
+        if (seg.discontinuity && track.hasAppended) {
+          engine.reset();
+        }
+        aacInputLen = aacBytes.byteLength;
+        remuxed = engine.remuxAacSegment(aacBytes, true);
+      } else {
+        const loaded = await this.readResponseIntoArena(response, engine, undefined, signal, gen);
+        if (this.isStale(gen, signal)) return;
+        if (seg.discontinuity && track.hasAppended) {
+          engine.reset();
+        }
+        if (typeof loaded === 'number') {
+          aacInputLen = loaded;
+          remuxed = engine.remuxAacFromArena(loaded, true);
+        } else {
+          aacInputLen = loaded.byteLength;
+          remuxed = engine.remuxAacSegment(loaded, true);
+        }
       }
 
-      const remuxed = engine.remuxAacSegment(aacBytes);
       if (remuxed.hasOutput && remuxed.mediaSegment) {
         if (remuxed.stats.sampleRate > 0) {
           this.lastAudioSampleRate = remuxed.stats.sampleRate;
@@ -1270,7 +1344,7 @@ export class IntegratedHlsPlayer {
         if (!this.audioTrack && track.kind === 'video') {
           this.isSingleTrackAudioOnly = true;
           this.lastEngineMode = 'wasm-aac';
-          this.lastBitrateKbps = Math.round((aacBytes.byteLength * 8) / Math.max(0.5, seg.duration) / 1000);
+          this.lastBitrateKbps = Math.round((aacInputLen * 8) / Math.max(0.5, seg.duration) / 1000);
         }
         this.emitCombinedTelemetry();
       }
@@ -1283,12 +1357,21 @@ export class IntegratedHlsPlayer {
         seg.byteRange,
       );
       if (this.isStale(gen, signal)) return;
-      const rawTs = new Uint8Array(await response.arrayBuffer());
-      const slicedTs = sliceByteRangeIfFullResponse(rawTs, response.status, seg.byteRange);
-      const tsBytes = await this.maybeDecryptSegment(slicedTs, seg.key, seg.sequence, signal, gen);
-      if (this.isStale(gen, signal)) return;
 
-      appended = await this.appendRemuxedTs(track, tsBytes, seg, signal, gen);
+      const isEncrypted = Boolean(seg.key && seg.key.method !== 'NONE');
+      if (isEncrypted) {
+        const rawTs = new Uint8Array(await response.arrayBuffer());
+        const slicedTs = sliceByteRangeIfFullResponse(rawTs, response.status, seg.byteRange);
+        const tsBytes = await this.maybeDecryptSegment(slicedTs, seg.key, seg.sequence, signal, gen);
+        if (this.isStale(gen, signal)) return;
+        appended = await this.appendRemuxedTs(track, tsBytes, seg, signal, gen);
+      } else {
+        const engine = track.kind === 'audio' ? await this.ensureAudioWasm() : await this.ensureWasm();
+        if (this.isStale(gen, signal)) return;
+        const tsInput = await this.readResponseIntoArena(response, engine, seg.byteRange, signal, gen);
+        if (this.isStale(gen, signal)) return;
+        appended = await this.appendRemuxedTs(track, tsInput, seg, signal, gen);
+      }
     }
 
     if (this.isStale(gen, signal) || this.video.error !== null) return;
@@ -1594,10 +1677,9 @@ export class IntegratedHlsPlayer {
           sb.addEventListener('updateend', onUpdateEnd, { once: true });
           sb.addEventListener('error', onError, { once: true });
           try {
-            const payload =
-              bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
-                ? (bytes as Uint8Array<ArrayBuffer>)
-                : bytes.slice();
+            const isShared =
+              typeof SharedArrayBuffer !== 'undefined' && bytes.buffer instanceof SharedArrayBuffer;
+            const payload = isShared ? bytes.slice() : (bytes as Uint8Array<ArrayBuffer>);
             sb.appendBuffer(payload);
           } catch (err) {
             cleanup();
